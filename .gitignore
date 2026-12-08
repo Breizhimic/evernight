@@ -1,0 +1,41 @@
+# Build outputs
+build/
+out/
+# Dossier jouable (scripts/package.ps1)
+/dist/
+
+# IDE / editor state
+.vs/
+.vscode/
+.idea/
+*.user
+CMakeUserPresets.json
+
+# Blender autosaves and backups
+*.blend1
+*.blend2
+
+# Screenshots produced by --screenshot (keep curated ones under docs/)
+/screenshots/
+
+# Cartes : fichiers produits par tools/azgaar_import.py (régénérables ; seul
+# places.json, modifiable à la main, est suivi)
+saves/
+assets/maps/*/terrain.bin
+assets/maps/*/routes.bin
+assets/maps/*/rivers.bin
+assets/maps/*/map.json
+assets/maps/*/places.seed.json
+assets/maps/*/preview_*.png
+# Rendus en image d'Azgaar : gros, inutiles au jeu
+map/*.jpeg
+map/*.jpg
+map/*.png
+
+# Python
+__pycache__/
+*.pyc
+.env
+.claude/
+*.log
+logs/

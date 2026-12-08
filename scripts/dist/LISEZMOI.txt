@@ -1,0 +1,22 @@
+﻿EVERNIGHT
+=========
+
+Lancer le jeu : double-clic sur Evernight.exe. L'écran titre s'ouvre :
+Continuer (la dernière partie), Nouvelle partie, Charger, Paramètres, Quitter.
+
+Ce dossier se copie tel quel (clé USB, autre PC Windows 64 bits) : rien à
+installer. Il faut une carte graphique compatible OpenGL 3.3.
+
+Parties, réglages et journal (evernight.log) sont écrits dans
+%APPDATA%\Evernight (tapez ce chemin dans la barre d'adresse de l'Explorateur).
+Supprimer ce dossier efface les parties.
+
+Touches par défaut : ZQSD ou flèches pour se déplacer, Maj pour courir,
+Espace pour sauter, clic gauche pour frapper, E pour interagir (ramasser,
+ouvrir un coffre, parler à un marchand, monter à cheval ou en barque), H pour
+appeler son cheval, L pour la lanterne, I pour l'inventaire, M pour la carte,
+1 à 4 pour les raccourcis, Échap pour le menu (touches d'un clavier AZERTY).
+Toutes les touches se changent dans Paramètres > Commandes.
+
+Modèles, icônes et police : licences dans assets/ (fichiers SOURCE.md et
+LICENSE). Tous sont libres (CC0, ou licence de la police DejaVu).
