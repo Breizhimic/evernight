@@ -25,8 +25,14 @@ animés et éclairés en temps réel.
 ## Le jeu
 
 - Carte générée avec Azgaar puis importée : biomes, rivières, lacs, routes, villes.
-- Combat à l'épée contre squelettes, loups et araignées.
-- Chevaux à apprivoiser et à monter, barques, nage en eau profonde.
+- Histoire principale en 17 chapitres, avec cinématiques dans le moteur et une
+  fin ; quêtes annexes, journal et codex.
+- Combat à l'épée : esquive, parade, coup chargé et cloche à main, contre
+  squelettes, fidèles de l'Oracle, bêtes sauvages et chefs.
+- Cycle du jour : au crépuscule, les morts se relèvent loin des cloches.
+- Équipement à renforcer chez les forgerons, coups à apprendre auprès des gardes.
+- Chevaux à apprivoiser et à monter, barques, nage en eau profonde, voyage
+  rapide et passeurs entre les ports.
 - Environ 1 200 habitants qui se déplacent, parlent et réagissent aux combats.
 - Inventaire, marchands, sauvegardes, cycle météo, ambiance sonore et musique.
 
@@ -69,7 +75,9 @@ tools/        import de carte, scripts Blender
 
 ## Crédits
 
-Modèles KayKit et Quaternius, sons Kenney (CC0), police DejaVu Sans Mono.
+Modèles KayKit et Quaternius, icônes de Henrique Lazarini, police DejaVu Sans
+Mono. Sons libres (CC0 ou domaine public) : Kenney, OpenGameArt, National Park
+Service, bibliothèque sonore de l'USC, entre autres.
 Licences et sources détaillées dans les fichiers `SOURCE.md` de `assets/`.
 Rendu inspiré du travail d'Ansenjeo ; univers, code et réglages sont originaux.
 
