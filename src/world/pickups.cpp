@@ -68,8 +68,18 @@ void Pickups::addLoot(float x, float z, int gold, std::vector<std::pair<std::str
     pickups_.push_back(std::move(p));
 }
 
+void Pickups::removeLoot(const std::string& item) {
+    pickups_.erase(std::remove_if(pickups_.begin(), pickups_.end(), [&](const Pickup& p) { return p.kind == Pickup::Kind::Loot && p.holds(item); }),
+                   pickups_.end());
+}
+
 void Pickups::clearChests() {
     pickups_.erase(std::remove_if(pickups_.begin(), pickups_.end(), [](const Pickup& p) { return p.kind == Pickup::Kind::Chest; }),
+                   pickups_.end());
+}
+
+void Pickups::removeChest(std::uint32_t id) {
+    pickups_.erase(std::remove_if(pickups_.begin(), pickups_.end(), [id](const Pickup& p) { return p.kind == Pickup::Kind::Chest && p.id == id; }),
                    pickups_.end());
 }
 

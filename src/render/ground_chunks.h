@@ -26,6 +26,7 @@ class StoneRenderer;
 //    (OpenGL n'accepte que lui). Le jeu ne se fige pas en marchant.
 //  - Niveau de détail (LOD) selon la distance à la caméra : complet (0),
 //    4 fois moins de glyphes (1), 16 fois moins (2). Au-delà : zone libérée.
+//    Vue 2D : le même pour tout l'écran, selon le zoom.
 //  - On ne dessine que les zones devant la caméra et pas trop loin.
 // Le coût d'une image ne dépend donc plus de la taille de la carte.
 class GroundChunks {
@@ -63,8 +64,9 @@ public:
     void drawMoss(const GlyphRenderer& renderer, const GlyphAtlas& atlas, const Camera3D& camera, float time,
                   bool reflection) const;
     // Appelle fn pour chaque maillage qui projette une ombre, dans les zones
-    // visibles : pierre et cônes des arbres (ombres portées de la vue 2D).
-    void forEachStone(const Camera3D& camera, const std::function<void(const Mesh&)>& fn) const;
+    // visibles (ou dont l'ombre, de `cast` (x, z) au plus, entre à l'écran) :
+    // pierre et cônes des arbres (ombres portées de la vue 2D).
+    void forEachStone(const Camera3D& camera, Vector2 cast, const std::function<void(const Mesh&)>& fn) const;
     // Relief opaque de la couleur du fond (à dessiner avant les glyphes du
     // sol) : cache ce qui est derrière une colline, même entre les glyphes.
     void drawUnderlay(const Camera3D& camera, Color color) const;
@@ -80,7 +82,6 @@ public:
     int pendingCount() const;
     int lodCount(int lod) const;
     int mossCount() const;
-    int stoneTriangles() const;
 
     Settings settings;
 
@@ -98,6 +99,7 @@ private:
         Mesh cliff{};            // falaises (pierre, sans ombre portée propre)
         Mesh treeFill{};         // silhouettes pleines des arbres (vue 2D)
         float minY = 0.0f, maxY = 10.0f;   // hauteurs du sol et de ce qui s'y dresse (m)
+        float reach = 0.75f * kChunkSize;  // m : de son milieu au bout de ce qu'elle dessine (un pont dépasse)
         void release();
     };
     struct Job {
@@ -116,7 +118,11 @@ private:
         return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cx)) << 32) | static_cast<std::uint32_t>(cz);
     }
     int desiredLod(float distance, int currentLod) const;
-    bool visible(int cx, int cz, const Camera3D& camera, float maxDistance, const Chunk& chunk) const;
+    // cast : jusqu'où (x, z, m) va l'ombre de ce qu'elle porte, si elle compte (vue 2D).
+    bool visible(int cx, int cz, const Camera3D& camera, float maxDistance, const Chunk& chunk, Vector2 cast = {}) const;
+    // Zones à dessiner : à l'écran (reflet de l'eau : les proches seulement).
+    template <class F>
+    void forEachVisible(const Camera3D& camera, bool reflection, F&& fn, Vector2 cast = {}) const;
     void workerLoop();
     void applyResults(size_t glyphBudget);   // envoie les zones prêtes, jusqu'à ce nombre de glyphes
 

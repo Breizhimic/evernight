@@ -1,6 +1,7 @@
 #include "core/game_menu.h"
 
 #include "core/save_game.h"
+#include "core/ui_common.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,16 +12,10 @@ namespace core {
 
 namespace {
 
-// Couleurs : celles du cadre de la carte (or pâli sur fond de nuit).
-const Color kGold{200, 176, 120, 255};
-const Color kTitle{240, 220, 170, 255};
-const Color kText{214, 204, 184, 255};
 const Color kTextSelected{250, 238, 210, 255};
 const Color kValue{190, 176, 150, 255};
 const Color kValueSelected{236, 210, 146, 255};
 const Color kDisabled{112, 106, 98, 255};
-const Color kHint{150, 140, 122, 255};
-const Color kNote{226, 196, 130, 255};
 
 struct Size {
     int w, h;
@@ -86,17 +81,8 @@ std::string dateText(long long date) {
 }  // namespace
 
 bool GameMenu::load(const std::string& fontPath) {
-    // Latin-1 (accents français) et quelques signes du menu.
-    std::vector<int> codepoints;
-    for (int c = 32; c < 127; ++c) codepoints.push_back(c);
-    for (int c = 160; c < 256; ++c) codepoints.push_back(c);
-    for (int c : {0x0152, 0x0153, 0x2013, 0x2014, 0x2019, 0x2026, 0x2190, 0x2191, 0x2192, 0x2193, 0x2500, 0x25B8, 0x25C2, 0x25C6}) {
-        codepoints.push_back(c);
-    }
-    font_ = LoadFontEx(fontPath.c_str(), 48, codepoints.data(), static_cast<int>(codepoints.size()));
+    font_ = loadUiFont(fontPath);
     if (font_.texture.id == 0) return false;
-    GenTextureMipmaps(&font_.texture);
-    SetTextureFilter(font_.texture, TEXTURE_FILTER_TRILINEAR);
     // Grand titre : capitales seulement, rendues plus grandes (nettes en 1080p).
     std::vector<int> capitals;
     for (int c = 'A'; c <= 'Z'; ++c) capitals.push_back(c);
@@ -131,11 +117,14 @@ void GameMenu::openTitle() {
 void GameMenu::goTo(Page page) {
     page_ = page;
     selected_ = 0;
+    lastMouse_ = GetMousePosition();   // immobile, elle ne choisit pas la ligne qui s'ouvre sous elle
     slot_ = 0;
     capturing_ = false;
     note_.clear();
     pendingSlot_ = -1;
     if (page == Page::Main || page == Page::Title || slotPage(page)) refreshSlots();
+    // Titre sans partie à continuer : sur Nouvelle partie.
+    if (page == Page::Title && std::none_of(slots_.begin(), slots_.end(), [](const SlotInfo& s) { return s.used && !s.otherMap; })) selected_ = 1;
     // Charger : la partie la plus récente de cette carte est choisie (la
     // page commence par l'automatique : ligne n° = emplacement).
     if (page == Page::Load) {
@@ -260,6 +249,7 @@ std::vector<GameMenu::Item> GameMenu::items(const Settings& s) const {
             add(Id::MusicVolume, "Musique", percent(s.musicVolume), true);
             add(Id::EffectsVolume, "Effets (pas, coups...)", percent(s.effectsVolume), true);
             add(Id::AmbienceVolume, "Ambiance (nuit, vent, eau)", percent(s.ambienceVolume), true);
+            add(Id::CreaturesVolume, "Créatures (squelettes, loups...)", percent(s.creaturesVolume), true);
             add(Id::Back, "Retour");
             break;
         }
@@ -314,7 +304,7 @@ GameMenu::Layout GameMenu::layout(size_t count) const {
     l.y = std::round(0.5f * (sh - h));
     if (page_ == Page::Title) l.y = std::round(std::max(l.y, 0.47f * sh));   // sous le grand titre
     l.titleY = l.y + 18.0f * l.scale;
-    l.listY = l.y + top;
+    l.listY = l.y + top * l.scale;   // en points d'écran de 720, comme le reste
     return l;
 }
 
@@ -336,6 +326,7 @@ int GameMenu::slotAt(const Layout& l, size_t row, Vector2 mouse) const {
 }
 
 GameMenu::Command GameMenu::activate(const Item& item, Settings& s, int direction) {
+    constexpr int kQuitPending = 1000;   // pendingSlot_ : aucun emplacement, Quitter
     switch (item.id) {
         case Id::Continue:
             if (!item.enabled) {
@@ -346,6 +337,12 @@ GameMenu::Command GameMenu::activate(const Item& item, Settings& s, int directio
             close();
             return Command::Continue;
         case Id::NewGame:
+            // Elle écrasera la sauvegarde automatique : une 2e validation.
+            if (!slots_.empty() && slots_[0].used && pendingSlot_ != 0) {
+                pendingSlot_ = 0;
+                note_ = "Elle remplacera la sauvegarde automatique. Commencer ?   Entrée : oui   ·   Échap : non";
+                return Command::None;
+            }
             close();
             return Command::NewGame;
         case Id::Resume:
@@ -403,6 +400,11 @@ GameMenu::Command GameMenu::activate(const Item& item, Settings& s, int directio
             goTo(Page::Settings);
             return Command::None;
         case Id::Quit:
+            if (quitLoses && pendingSlot_ != kQuitPending) {
+                pendingSlot_ = kQuitPending;
+                note_ = "En danger, la partie ne se sauvegarde pas seule. Quitter ?   Entrée : oui   ·   Échap : non";
+                return Command::None;
+            }
             return Command::Quit;
         case Id::Graphics:
             goTo(Page::Graphics);
@@ -416,12 +418,14 @@ GameMenu::Command GameMenu::activate(const Item& item, Settings& s, int directio
         case Id::MasterVolume:
         case Id::MusicVolume:
         case Id::EffectsVolume:
-        case Id::AmbienceVolume: {
+        case Id::AmbienceVolume:
+        case Id::CreaturesVolume: {
             // Par pas de 10 %, de 0 (coupé) à 100 ; s'arrête aux bouts.
-            int& v = item.id == Id::MasterVolume    ? s.masterVolume
-                     : item.id == Id::MusicVolume   ? s.musicVolume
-                     : item.id == Id::EffectsVolume ? s.effectsVolume
-                                                    : s.ambienceVolume;
+            int& v = item.id == Id::MasterVolume     ? s.masterVolume
+                     : item.id == Id::MusicVolume    ? s.musicVolume
+                     : item.id == Id::EffectsVolume  ? s.effectsVolume
+                     : item.id == Id::AmbienceVolume ? s.ambienceVolume
+                                                     : s.creaturesVolume;
             v = std::clamp(v + 10 * direction, 0, 100);
             return Command::SettingsChanged;
         }
@@ -517,6 +521,11 @@ GameMenu::Command GameMenu::update(Settings& s) {
                 note_ = "Touche effacée.";
                 return Command::SettingsChanged;
             }
+            // Touches de développement et plein écran (App::update) : fixes, elles feraient les deux.
+            if (key == KEY_R || key == KEY_T || key == KEY_V || (key >= KEY_F2 && key <= KEY_F5) || key == KEY_F11) {
+                note_ = "« " + Controls::keyName(key) + " » est une touche réservée.";
+                return Command::None;
+            }
             const Action owner = s.controls.unbind(key, action);
             slot = key;
             if (owner != Action::Count && owner != action) {
@@ -537,7 +546,7 @@ GameMenu::Command GameMenu::update(Settings& s) {
     }
     const size_t before = selected_;
 
-    // Souris : survol (quand elle bouge), clic.
+    // Souris : survol (quand elle bouge, ou qu'on clique), clic.
     const Vector2 mouse = GetMousePosition();
     const bool moved = mouse.x != lastMouse_.x || mouse.y != lastMouse_.y;
     lastMouse_ = mouse;
@@ -545,7 +554,7 @@ GameMenu::Command GameMenu::update(Settings& s) {
     for (size_t i = 0; i < list.size(); ++i) {
         if (CheckCollisionPointRec(mouse, l.row(i))) hovered = static_cast<int>(i);
     }
-    if (moved && hovered >= 0) {
+    if (hovered >= 0 && (moved || IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT))) {
         selected_ = static_cast<size_t>(hovered);
         if (list[selected_].action >= 0) {
             const int slot = slotAt(l, selected_, mouse);
@@ -704,20 +713,22 @@ void GameMenu::draw(const Settings& s) const {
 
     // Message, puis aide en bas.
     const float listEnd = l.listY + l.rowH * static_cast<float>(list.size());
+    // Taille voulue, ou moins : le texte tient dans le cadre.
+    const auto sized = [&](const std::string& s, float size) { return std::min(size * k, size * (l.w - 30.0f * k) / measure(s, size)); };
     if (!note_.empty()) {
-        const float ns = 17.0f * k;
+        const float ns = sized(note_, 17.0f);
         text(note_, Vector2{cx - 0.5f * measure(note_, ns), listEnd + 14.0f * k}, ns, kNote);
     }
     std::string hint;
-    if (capturing_) hint = "Appuie sur une touche ou un bouton de la souris   ·   Échap : annuler   ·   Suppr : effacer";
+    if (capturing_) hint = "Appuyez sur une touche ou un bouton de la souris   ·   Échap : annuler   ·   Suppr : effacer";
     else if (titlePage) hint = "↑↓ choisir   ·   Entrée valider";
     else if (page_ == Page::Main) hint = "↑↓ choisir   ·   Entrée valider   ·   Échap reprendre";
     else if (page_ == Page::Controls) hint = "↑↓ choisir   ·   ←→ 1re / 2e touche   ·   Entrée changer   ·   Échap retour";
     else if (page_ == Page::Save) hint = "↑↓ choisir   ·   Entrée sauvegarder   ·   Échap retour";
     else if (page_ == Page::Load) hint = "↑↓ choisir   ·   Entrée charger   ·   Échap retour";
     else hint = "↑↓ choisir   ·   ←→ changer   ·   Entrée valider   ·   Échap retour";
-    const float hs = 15.0f * k;
-    text(hint, Vector2{cx - 0.5f * measure(hint, hs), panel.y + panel.height - 30.0f * k}, hs, kHint);
+    const float hs = sized(hint, 15.0f);
+    text(hint, Vector2{cx - 0.5f * measure(hint, hs), panel.y + panel.height - 30.0f * k}, hs, kDim);
 }
 
 }  // namespace core

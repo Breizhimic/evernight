@@ -25,11 +25,16 @@ enum class Action {
     Interact,    // monter dans une barque, en descendre...
     CallHorse,   // appeler son cheval (apprivoisé)
     Inventory,   // ouvrir / fermer l'inventaire
+    Journal,     // ouvrir / fermer le journal des quêtes
+    Guide,       // montrer le chemin de la quête suivie
     Quick1,      // utiliser l'objet du raccourci 1 (2, 3, 4)
     Quick2,
     Quick3,
     Quick4,
     Attack,      // coup d'arme (ou de poing)
+    Block,       // tenue : bouclier levé
+    Dodge,       // roulade dans la direction de marche
+    Bell,        // sonner la cloche à main
     Count
 };
 
@@ -68,8 +73,12 @@ struct Controls {
     std::string write() const;   // section [controls] pour settings.ini
 
     static const char* actionName(Action action);   // libellé du menu
-    static const char* actionId(Action action);     // clé dans settings.ini
     static std::string keyName(int key);            // « Z », « Maj gauche », « Espace »...
+    // Touche à montrer pour cette action : la première, sinon la seconde.
+    std::string keyName(Action action) const {
+        const auto& k = keys[static_cast<size_t>(action)];
+        return keyName(k[0] != 0 ? k[0] : k[1]);
+    }
 };
 
 }  // namespace core

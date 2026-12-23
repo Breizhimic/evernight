@@ -13,12 +13,18 @@ namespace core {
 // deux fois la même de suite, la hauteur variée de quelques pour cent.
 enum class Sfx {
     StepGrass, StepDirt, StepStone, StepSnow, StepWood, StepWater,
-    Swing, HitBone, HitFlesh, Armor, Hurt, Death,                      // combat (joueur)
+    Swing, HitBone, HitFlesh, Punch, Armor, Block, Parry, Burst,        // combat : armes, poings, bouclier, cercles de feu
+    HeroHurt, HeroPain, HeroEffort, HeroDeath,                          // voix du héros
+    CultistHurt, CultistShout, CultistDeath,                            // voix des fidèles
     SkeletonRattle, SkeletonCollapse,                                   // squelettes
     WolfGrowl, WolfBite, WolfHurt, WolfHowl, WolfDie,                   // loups
     SpiderHiss, SpiderHurt, SpiderLeap, SpiderBite, SpiderDie,          // araignées
+    BoarGrunt, BoarSqueal, BearRoar, BearGroan, PantherSnarl, PantherCry,   // sanglier, ours, panthère
+    CowMoo, SheepBleat,                                                 // bêtes de ferme
     ChestLock, ChestOpen, Coins, Pickup, Herb, Drink, Eat, EquipWeapon, EquipArmor,   // objets
     UiMove, UiSelect, UiBack, UiOpen, UiClose, UiError,                 // menus et écrans
+    Bell,                                                               // cinématiques
+    Whistle,                                                            // appeler son cheval
     Count
 };
 
@@ -31,7 +37,7 @@ enum class Mood { None, Title, Explore, Town, Combat };
 enum class Ambience { Crickets, Wind, Water, Rain, Hooves, Crowd, Count };
 
 // Son du jeu (raylib : InitAudioDevice, Sound, Music). Volumes : général x
-// effets (ou ambiance, ou musique), réglés dans Paramètres > Son.
+// effets (ou créatures, ambiance, musique), réglés dans Paramètres > Son.
 // Sans carte son (captures, essais) : rien n'est ouvert ni joué, mais tout
 // le reste marche (niveaux, compteurs) ; le journal dit ce qui aurait joué.
 class Audio {
@@ -39,10 +45,10 @@ public:
     // device : ouvrir la carte son (sinon silencieux). dir : assets/sounds/.
     bool load(const std::string& dir, bool device);
     void unload();
-    bool active() const { return device_; }
 
-    // Volumes de 0 à 1.
-    void setVolumes(float master, float music, float effects, float ambience);
+    // Volumes de 0 à 1. Créatures : cris des fidèles, cris, morsures et
+    // cliquetis des squelettes, bêtes sauvages et de ferme (le reste des effets : effects).
+    void setVolumes(float master, float music, float effects, float ambience, float creatures);
 
     // Un effet : volume 0..1, pan -1 (gauche) .. 0 (milieu) .. 1 (droite).
     void play(Sfx sfx, float volume = 1.0f, float pan = 0.0f, float pitch = 1.0f);
@@ -62,8 +68,6 @@ public:
     // Musique : fondu de 4 s vers le morceau de cette humeur. Exploration : un
     // morceau, puis 20 à 60 s de silence, puis un autre (jamais le même).
     void setMood(Mood mood);
-    Mood mood() const { return mood_; }
-    const char* trackName() const;   // morceau qui joue (ou « silence »)
 
     int plays(Sfx sfx) const { return plays_[static_cast<size_t>(sfx)]; }
     float ambienceLevel(Ambience a) const { return level_[static_cast<size_t>(a)]; }
@@ -82,7 +86,7 @@ private:
         int last = -1;
     };
     bool device_ = false;
-    float master_ = 0.8f, music_ = 0.7f, effects_ = 0.8f, ambience_ = 0.7f;
+    float master_ = 0.8f, music_ = 0.7f, effects_ = 0.8f, ambience_ = 0.7f, creatures_ = 0.8f;
     float listenerX_ = 0.0f, listenerZ_ = 0.0f;
     std::array<Group, static_cast<size_t>(Sfx::Count)> groups_{};
     std::array<int, static_cast<size_t>(Sfx::Count)> plays_{};

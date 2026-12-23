@@ -43,8 +43,9 @@ $dist = Join-Path $root 'dist\Evernight'
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force $dist | Out-Null
 Copy-Item $exe $dist
-Copy-Item (Join-Path $build 'assets') (Join-Path $dist 'assets') -Recurse
-Copy-Item (Join-Path $build 'shaders') (Join-Path $dist 'shaders') -Recurse
+# Du projet, pas du dossier de compilation : celui-ci garde les fichiers supprimes depuis.
+Copy-Item (Join-Path $root 'assets') (Join-Path $dist 'assets') -Recurse
+Copy-Item (Join-Path $root 'shaders') (Join-Path $dist 'shaders') -Recurse
 Copy-Item (Join-Path $PSScriptRoot 'dist\LISEZMOI.txt') $dist
 # Fichiers de travail inutiles au jeu.
 Get-ChildItem (Join-Path $dist 'assets') -Recurse -File -Include '.gitkeep', 'preview_*.png' | Remove-Item -Force

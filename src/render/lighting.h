@@ -10,9 +10,9 @@
 
 namespace render {
 
-// Une lumière ponctuelle de la scène (feu, lanterne).
+// Une lumière ponctuelle de la scène (feu, bougie).
 struct LightSource {
-    enum class Kind { Brazier, Candle, Lantern };
+    enum class Kind { Brazier, Candle };
     Kind kind = Kind::Candle;
     Vector3 position{};
     float phase = 0.0f;   // décalage du vacillement (chaque feu vacille à sa façon)
@@ -27,6 +27,7 @@ struct ShadowCaster {
 // Tout ce que les shaders reçoivent pour une image (voir shaders/lighting.glsl).
 struct FrameLighting {
     static constexpr int kMaxLights = 8;     // = taille des tableaux dans lighting.glsl
+    static constexpr int kMaxRings = 8;      // = taille des tableaux dans lighting.glsl
     static constexpr int kMaxShadows = 24;   // = taille des tableaux dans glyph.vs
     Vector3 moonDir{0, 1, 0};
     Vector3 moonColor{};
@@ -41,6 +42,9 @@ struct FrameLighting {
     Vector2 fogDrift{};                 // m : déplacement cumulé des nappes de brouillard
     std::array<Vector4, kMaxShadows> shadows{};     // x, z, rayon, force
     std::array<Vector4, kMaxShadows> shadowDirs{};  // direction (x, z), étirement, 0
+    std::array<Vector4, kMaxRings> rings{};         // ondes et cercles de lumière : x, z, rayon (m), force
+    std::array<Vector4, kMaxRings> ringColors{};    // rgb, épaisseur de l'anneau (m ; 0 : cercle plein)
+    int ringCount = 0;
     Vector4 lightMapRect{};                         // carte de lumière (render/light_map) ; côté 0 = aucune
 };
 
@@ -67,7 +71,7 @@ private:
     unsigned int shaderId_ = 0;
     int moonDir_ = -1, moonColor_ = -1, ambient_ = -1, lightPos_ = -1, lightColor_ = -1, lightCount_ = -1;
     int fogColor_ = -1, fogDensity_ = -1, fogHeight_ = -1, viewPos_ = -1, shadows_ = -1, shadowDirs_ = -1;
-    int fogDrift_ = -1, lightMap_ = -1, lightMapRect_ = -1;
+    int fogDrift_ = -1, lightMap_ = -1, lightMapRect_ = -1, rings_ = -1, ringColors_ = -1, ringCount_ = -1;
 };
 
 }  // namespace render

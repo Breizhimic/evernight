@@ -30,11 +30,11 @@ std::shared_ptr<const std::vector<Prop>> PropGrid::cellProps(int cx, int cz) con
     return cache_.emplace(k, std::move(props)).first->second;
 }
 
-bool PropGrid::inside(float x, float z, float scale) const {
+bool PropGrid::inside(float x, float z) const {
     bool hit = false;
     forEachNear(x, z, 0.0f, [&](const Prop& p) {
         const float dx = x - p.x, dz = z - p.z;
-        const float r = p.kind == PropKind::Tree ? p.trunk : p.radius * scale;
+        const float r = p.kind == PropKind::Tree ? p.trunk : p.radius;
         if (dx * dx + dz * dz < r * r) hit = true;
     });
     return hit;
@@ -43,6 +43,16 @@ bool PropGrid::inside(float x, float z, float scale) const {
 const std::vector<Prop>& PropGrid::landmarks() const {
     static const std::vector<Prop> kNone;
     return placement_ ? placement_->landmarks() : kNone;
+}
+
+const std::vector<PropPlacement::NamedBuilding>& PropGrid::named() const {
+    static const std::vector<PropPlacement::NamedBuilding> kNone;
+    return placement_ ? placement_->named() : kNone;
+}
+
+const std::vector<Prop>& PropGrid::workshops() const {
+    static const std::vector<Prop> kNone;
+    return placement_ ? placement_->workshops() : kNone;
 }
 
 const std::vector<LightPoint>& PropGrid::lights() const {

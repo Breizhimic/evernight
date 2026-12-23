@@ -1,5 +1,6 @@
 #include "world/island.h"
 
+#include "world/angles.h"
 #include "world/noise.h"
 #include "world/rivers.h"
 #include "world/roads.h"
@@ -18,6 +19,22 @@ constexpr float kCoastNoise = 0.35f;   // amplitude des caps et des baies
 constexpr float kBeachStart = 0.86f;   // distance (en rayons) où l'herbe cède au sable
 constexpr float kLandHeight = 20.0f;   // Azgaar : la terre commence à 20
 constexpr float kHeightFactor = 600.0f;   // terrain.bin : hauteur Azgaar x 600
+
+// Remplissage de proche en proche : chaque case inconnue (255) d'une grille de
+// largeur w prend la valeur de la case connue la plus proche. queue : les cases
+// connues.
+void spread(std::vector<std::uint8_t>& grid, std::vector<std::int32_t>& queue, int w, int h) {
+    for (size_t head = 0; head < queue.size(); ++head) {
+        const std::int32_t k = queue[head];
+        const int x = k % w, y = k / w;
+        const std::int32_t next[4] = {x > 0 ? k - 1 : -1, x + 1 < w ? k + 1 : -1, y > 0 ? k - w : -1, y + 1 < h ? k + w : -1};
+        for (std::int32_t n : next) {
+            if (n < 0 || grid[static_cast<size_t>(n)] != 255) continue;
+            grid[static_cast<size_t>(n)] = grid[static_cast<size_t>(k)];
+            queue.push_back(n);
+        }
+    }
+}
 
 // Transformée en distance exacte (Felzenszwalb et Huttenlocher), une ligne :
 // d[q] = min sur p de (q - p)² + f[p]. f = 0 sur les cases « cibles », très
@@ -151,18 +168,7 @@ bool Island::loadMap(const std::string& terrainFile, const MapSettings& settings
             if (grid->water[i] == 0 && biome[i] != 0 && biome[i] != kUnknown) queue.push_back(static_cast<std::int32_t>(i));
             else biome[i] = kUnknown;
         }
-        const int gw = grid->w, gh = grid->h;
-        for (size_t head = 0; head < queue.size(); ++head) {
-            const std::int32_t k = queue[head];
-            const int x = k % gw, y = k / gw;
-            const std::int32_t next[4] = {x > 0 ? k - 1 : -1, x + 1 < gw ? k + 1 : -1, y > 0 ? k - gw : -1,
-                                          y + 1 < gh ? k + gw : -1};
-            for (std::int32_t n : next) {
-                if (n < 0 || biome[static_cast<size_t>(n)] != kUnknown) continue;
-                biome[static_cast<size_t>(n)] = biome[static_cast<size_t>(k)];
-                queue.push_back(n);
-            }
-        }
+        spread(biome, queue, grid->w, grid->h);
         for (std::uint8_t& b : biome) {
             if (b == kUnknown) b = 0;   // carte sans terre
         }
@@ -226,17 +232,7 @@ bool Island::loadMap(const std::string& terrainFile, const MapSettings& settings
             grid->height[i] = bodies[grid->body[i]].level;
             queue.push_back(static_cast<std::int32_t>(i));
         }
-        for (size_t head = 0; head < queue.size(); ++head) {
-            const std::int32_t k = queue[head];
-            const int x = k % gw, y = k / gw;
-            const std::int32_t next[4] = {x > 0 ? k - 1 : -1, x + 1 < gw ? k + 1 : -1, y > 0 ? k - gw : -1,
-                                          y + 1 < gh ? k + gw : -1};
-            for (std::int32_t n : next) {
-                if (n < 0 || grid->body[static_cast<size_t>(n)] != 255) continue;
-                grid->body[static_cast<size_t>(n)] = grid->body[static_cast<size_t>(k)];
-                queue.push_back(n);
-            }
-        }
+        spread(grid->body, queue, grid->w, grid->h);
         for (std::uint8_t& b : grid->body) {
             if (b == 255) b = 0;   // carte sans eau
         }
@@ -406,8 +402,8 @@ float Island::mapHeight(float x, float z) const {
 
 float Island::shoreWiggle(float x, float z) const {
     // Les côtes d'Azgaar suivent les bords de ses cellules (lignes droites
-    // de ~200 m) : un bruit déplace la côte de quelques mètres (jusqu'à
-    // ~6 m, ondulations de 15 à 60 m), mer et lacs. Même calcul dans
+    // de ~200 m) : un bruit déplace la côte de quelques mètres (shoreNoise au
+    // plus, ondulations de 15 à 60 m), mer et lacs. Même calcul dans
     // shaders/water.fs (shoreWiggle), pour que l'eau suive la même côte.
     if (!map_ || mapSettings_.shoreNoise <= 0.0f) return 0.0f;
     return (fbm(x * 0.03f, z * 0.03f, seed_ + 1201U, 3) - 0.5f) * 2.0f * mapSettings_.shoreNoise;
@@ -426,25 +422,50 @@ float Island::seaCoastDistance(float x, float z) const {
     return raw + shoreWiggle(x, z);
 }
 
+// Les rivières ne comptent dans coastDistance qu'à cette distance de la
+// berge (m) : au-delà, la valeur saute à la distance à la mer.
+constexpr float kRiverReach = 8.0f;
+
 float Island::coastDistance(float x, float z) const {
     if (map_) {
         // Mer et lacs, puis rivières : l'eau la plus « à l'intérieur ».
         const float sea = seaCoastDistance(x, z);
-        if (rivers_ && sea < 0.0f) {
-            RiverHit hit;
-            if (rivers_->query(x, z, 8.0f, hit)) return std::max(sea, hit.signedDistance);
-        }
+        RiverHit hit;
+        if (rivers_ && rivers_->query(x, z, kRiverReach, hit)) return std::max(sea, hit.signedDistance);
         return sea;
     }
     return (coastMetric(x, z) - 1.0f) * radius_;
 }
 
-bool Island::loadRivers(const std::string& file, const RiverSettings& settings) {
+bool Island::loadRivers(const std::string& file, const RiverSettings& settings, const std::vector<PlaceArea>& places) {
     rivers_.reset();
     if (!map_ || !settings.enabled) return false;
+    // Ronds à contourner, en plus des routes, triés d'ouest en est : la place
+    // d'une ville et les maisons qui l'entourent (8 m), presque toute la
+    // clairière d'un autre lieu (ses murs, ses tentes), les carrefours (là où
+    // une route finit).
+    struct Disc {
+        float x, z, radius;
+    };
+    std::vector<Disc> discs;
+    for (const PlaceArea& p : places) discs.push_back({p.x, p.z, p.site == Site::Town ? p.plaza + 8.0f : 0.9f * p.radius});
+    static const std::vector<RoadNetwork::Route> kNoRoutes;
+    for (const RoadNetwork::Route& r : roads_ ? roads_->routes() : kNoRoutes) {
+        discs.push_back({r.x.front(), r.z.front(), 8.0f});
+        discs.push_back({r.x.back(), r.z.back(), 8.0f});
+    }
+    std::sort(discs.begin(), discs.end(), [](const Disc& a, const Disc& b) { return a.x < b.x; });
+    float widest = 0.0f;
+    for (const Disc& d : discs) widest = std::max(widest, d.radius);
+    const auto room = [&](float x, float z, float reach) {
+        float best = roads_ ? roads_->gap(x, z, reach) : reach;
+        const auto first = std::lower_bound(discs.begin(), discs.end(), x - reach - widest, [](const Disc& d, float v) { return d.x < v; });
+        for (auto d = first; d != discs.end() && d->x < x + reach + widest; ++d) best = std::min(best, std::hypot(x - d->x, z - d->z) - d->radius);
+        return best;
+    };
     auto network = std::make_shared<RiverNetwork>();
     if (!network->load(file, settings, seed_, [this](float x, float z) { return mapHeight(x, z); },
-                       [this](float x, float z) { return seaCoastDistance(x, z) > 0.0f; })) {
+                       [this](float x, float z) { return seaCoastDistance(x, z) > 0.0f; }, room)) {
         return false;
     }
     rivers_ = network;
@@ -462,15 +483,15 @@ float Bridge::deckHeight(float t) const {
 
 void Island::buildBridges() {
     bridges_.reset();
-    if (!roads_ || !rivers_) return;
     auto list = std::make_shared<std::vector<Bridge>>();
+    static const std::vector<RoadNetwork::Route> kNoRoutes;
     // Chaque route est parcourue mètre par mètre : un passage dans une
     // rivière (pas la mer ni un lac) de moins de 45 m devient un pont, qui
     // déborde de 2,5 m sur chaque berge. Hauteur : celle du sol aux deux
     // bouts, avec une bosse qui le fait passer à 0,9 m au moins au-dessus
     // de l'eau.
     constexpr float kStep = 1.0f, kMargin = 2.5f, kMaxRun = 45.0f, kClearance = 0.9f;
-    for (const RoadNetwork::Route& route : roads_->routes()) {
+    for (const RoadNetwork::Route& route : roads_ && rivers_ ? roads_->routes() : kNoRoutes) {
         const size_t n = route.x.size();
         if (n < 2) continue;
         std::vector<float> along(n, 0.0f);
@@ -486,7 +507,7 @@ void Island::buildBridges() {
             x = route.x[seg] + (route.x[seg + 1] - route.x[seg]) * t;
             z = route.z[seg] + (route.z[seg + 1] - route.z[seg]) * t;
         };
-        bool inside = false;
+        bool inside = false, carried = false;   // carried : un pont déjà posé porte tout le passage
         float entry = 0.0f, level = 0.0f;
         for (float s = 0.0f; s <= total + kStep; s += kStep) {
             float x, z;
@@ -496,32 +517,99 @@ void Island::buildBridges() {
                              seaCoastDistance(x, z) < 0.0f;
             if (wet) {
                 if (!inside) {
-                    inside = true;
+                    inside = carried = true;
                     entry = s;
                     level = hit.level;
                 }
+                carried = carried && onDeck(*list, x, z, nullptr);
                 level = std::max(level, hit.level);
                 continue;
             }
             if (!inside) continue;
             inside = false;
-            if (s - entry > kMaxRun) continue;
+            if (carried || s - entry > kMaxRun) continue;
+            // Route en biais : chaque bout recule jusqu'à ce que ses deux
+            // coins soient sur la terre ferme.
             Bridge b;
-            pointAt(entry - kMargin, b.ax, b.az);
-            pointAt(s + kMargin, b.bx, b.bz);
-            if (b.length() < 2.0f) continue;
-            const float mx = 0.5f * (b.ax + b.bx), mz = 0.5f * (b.az + b.bz);
-            bool duplicate = false;
-            for (const Bridge& o : *list) {
-                duplicate = duplicate || std::hypot(0.5f * (o.ax + o.bx) - mx, 0.5f * (o.az + o.bz) - mz) < 6.0f;
-            }
-            if (duplicate) continue;
             b.halfWidth = route.halfWidth + 0.6f;
+            float from = entry - kMargin, to = s + kMargin;
+            for (int tries = 0; tries < 20; ++tries) {
+                pointAt(from, b.ax, b.az);
+                pointAt(to, b.bx, b.bz);
+                const float length = std::max(b.length(), 0.1f);
+                const float sideX = (b.az - b.bz) / length * b.halfWidth, sideZ = (b.bx - b.ax) / length * b.halfWidth;
+                const auto wetEnd = [&](float ex, float ez) {
+                    return std::max(coastDistance(ex + sideX, ez + sideZ), coastDistance(ex - sideX, ez - sideZ)) > -0.5f;
+                };
+                const bool wetA = wetEnd(b.ax, b.az), wetB = wetEnd(b.bx, b.bz);
+                if (!wetA && !wetB) break;
+                if (wetA) from -= 0.5f;
+                if (wetB) to += 0.5f;
+            }
+            if (b.length() < 2.0f) continue;
             b.ya = heightAt(b.ax, b.az) + 0.05f;
             b.yb = heightAt(b.bx, b.bz) + 0.05f;
             b.arch = std::max(0.0f, level + kClearance - 0.5f * (b.ya + b.yb));
             list->push_back(b);
         }
+    }
+    // Quais : un par port, là où la mer (ou un lac) est la plus proche du
+    // centre : 3 m sur la rive, 16 m sur l'eau libre, tablier à 0,8 m
+    // au-dessus de l'eau. Port sur une rivière (pas de mer à portée) : un
+    // ponton jusqu'au tiers de la rivière. Pas de quai si la rive est une
+    // falaise. La rive est la première eau après au moins 3 m de terre (le
+    // centre d'une ville peut être au bord de l'eau).
+    constexpr float kOnLand = 3.0f, kOut = 16.0f, kDeck = 0.8f;
+    static const std::vector<PlaceArea> kNoPlaces;
+    for (const PlaceArea& a : map_ ? places() : kNoPlaces) {
+        if (!a.port) continue;
+        float best = 1e9f;
+        Bridge pier;
+        for (int pass = 0; pass < 2 && best == 1e9f; ++pass) {
+            const bool river = pass == 1;   // seulement si aucune mer
+            auto water = [&](float x, float z) { return river ? coastDistance(x, z) : seaCoastDistance(x, z); };
+            for (int k = 0; k < 72; ++k) {
+                const float angle = static_cast<float>(k) * 0.0872665f;   // 5°
+                const float dx = std::cos(angle), dz = std::sin(angle);
+                float shore = -1.0f, land = 0.0f;
+                for (float r = 0.0f; r <= a.radius + 60.0f && shore < 0.0f; r += 1.0f) {
+                    if (water(a.x + dx * r, a.z + dz * r) < 0.0f) land += 1.0f;
+                    else if (land >= kOnLand) shore = r;
+                    else land = 0.0f;
+                }
+                if (shore < 0.0f || shore >= best) continue;
+                float out = kOut;
+                if (river) {   // jusqu'au tiers de la largeur (la distance à la rive croît jusqu'au milieu)
+                    float r = shore, deepest = water(a.x + dx * r, a.z + dz * r);
+                    while (r < shore + 40.0f) {
+                        const float next = water(a.x + dx * (r + 0.5f), a.z + dz * (r + 0.5f));
+                        if (next <= deepest) break;
+                        deepest = next;
+                        r += 0.5f;
+                    }
+                    out = std::min(kOut, 0.66f * (r - shore));
+                    if (out < 2.5f) continue;
+                }
+                const float lx = a.x + dx * (shore - kOnLand), lz = a.z + dz * (shore - kOnLand);
+                const float wx = a.x + dx * (shore + out), wz = a.z + dz * (shore + out);
+                if (coastDistance(lx, lz) > -1.0f || water(wx, wz) < (river ? 1.0f : 3.0f)) continue;
+                bool open = true;
+                for (float r = shore + 1.0f; r <= shore + out && open; r += 1.0f) open = water(a.x + dx * r, a.z + dz * r) >= 0.0f;
+                const float level = waterLevelAt(wx, wz), ground = heightAt(lx, lz);
+                if (!open || ground < level - 0.2f || ground - level > 2.5f) continue;
+                pier = Bridge{};
+                pier.ax = lx;
+                pier.az = lz;
+                pier.bx = wx;
+                pier.bz = wz;
+                pier.halfWidth = river ? 1.0f : 1.3f;
+                pier.ya = std::max(ground + 0.05f, level + 0.3f);
+                pier.yb = level + kDeck;
+                pier.pier = true;
+                best = shore;
+            }
+        }
+        if (best < 1e9f) list->push_back(pier);
     }
     if (!list->empty()) bridges_ = list;
 }
@@ -532,8 +620,11 @@ const std::vector<Bridge>& Island::bridges() const {
 }
 
 bool Island::bridgeAt(float x, float z, float* deckY) const {
-    if (!bridges_) return false;
-    for (const Bridge& b : *bridges_) {
+    return bridges_ && onDeck(*bridges_, x, z, deckY);
+}
+
+bool Island::onDeck(const std::vector<Bridge>& bridges, float x, float z, float* deckY) {
+    for (const Bridge& b : bridges) {
         const float dx = b.bx - b.ax, dz = b.bz - b.az;
         const float len2 = dx * dx + dz * dz;
         const float t = ((x - b.ax) * dx + (z - b.az) * dz) / len2;
@@ -551,12 +642,7 @@ float Island::carveRivers(float x, float z, float height) const {
     // joueur s'enfonce selon la distance à la berge) ; berge en pente douce
     // jusqu'au terrain. Seulement vers le bas : une vallée plus basse que
     // l'eau reste telle quelle.
-    RiverHit hit;
-    if (!rivers_->query(x, z, rivers_->bank(), hit)) return height;
-    if (hit.signedDistance >= 0.0f) return hit.level;
-    if (height <= hit.level) return height;
-    const float t = std::clamp(-hit.signedDistance / std::max(rivers_->bank(), 0.1f), 0.0f, 1.0f);
-    return hit.level + (height - hit.level) * t * t * (3.0f - 2.0f * t);
+    return rivers_->carve(x, z, height);
 }
 
 float Island::beachWidth() const {
@@ -575,15 +661,6 @@ float Island::maxHeight() const {
 }
 
 namespace {
-constexpr float kPi = 3.14159265f;
-
-// Écart d'angle ramené dans [-pi, pi].
-float angleDelta(float a, float b) {
-    float d = std::fmod(a - b + kPi, 2.0f * kPi);
-    if (d < 0.0f) d += 2.0f * kPi;
-    return d - kPi;
-}
-
 float smooth(float t) {
     t = std::clamp(t, 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
@@ -660,6 +737,17 @@ float Island::placeClearing(float x, float z) const {
     return best;
 }
 
+bool Island::pavedAt(float x, float z) const {
+    if (!places_) return false;
+    const std::vector<std::uint16_t>* list = places_->at(x, z);
+    if (!list) return false;
+    for (std::uint16_t k : *list) {
+        const PlaceArea& p = places_->areas[k];
+        if (p.paved && std::hypot(x - p.x, z - p.z) < p.radius * 0.95f) return true;
+    }
+    return false;
+}
+
 float Island::flattenPlaces(float x, float z, float height) const {
     const std::vector<std::uint16_t>* list = places_->at(x, z);
     if (!list) return height;
@@ -668,9 +756,10 @@ float Island::flattenPlaces(float x, float z, float height) const {
         const float d = std::hypot(x - p.x, z - p.z);
         if (d >= p.radius) continue;
         // Plat sur la moitié du rayon, puis raccord en douceur ; rien sur la
-        // côte (le rivage reste au niveau de l'eau).
+        // côte (le rivage reste au niveau de l'eau). Le raccord finit à
+        // kRiverReach : plus loin, coastDistance saute (marche invisible).
         float w = 1.0f - smooth((d - p.radius * 0.5f) / (p.radius * 0.5f));
-        w *= smooth((-coastDistance(x, z) - 2.0f) / 10.0f);
+        w *= smooth((-coastDistance(x, z) - 2.0f) / (kRiverReach - 2.0f));
         height += (p.height - height) * w;
     }
     return height;
@@ -771,31 +860,31 @@ float Island::coastMetric(float x, float z) const {
     return std::sqrt(u * u + v * v) + noise * kCoastNoise;
 }
 
-Ground Island::mapGround(float x, float z, float coast, int biomeId) const {
+Ground Island::mapGround(float x, float z, float coast, int biomeId, float ragged) const {
     if (coast >= 0.0f) return Ground::Water;
     const Ground inland = biome(biomeId).ground;
     if (inland == Ground::Snow) return Ground::Snow;   // glacier : la neige descend jusqu'à l'eau
-    // Plage de largeur variable (40 % à 140 % de la largeur moyenne), plus
-    // étroite au bord des lacs.
-    float beach = mapSettings_.beach * (0.4f + valueNoise(x * 0.04f, z * 0.04f, seed_ + 71U));
-    if (coast > -beach) {
-        // Lacs et rivières : plages étroites (bandes de galets et de sable).
-        // Ruisseau de moins de 2 m (près d'une source) : bande plus étroite
-        // encore, qui s'amincit avec lui.
-        // (mapBody : sur la terre, numéro de l'eau la plus proche.)
-        if (rivers_ && seaCoastDistance(x, z) < coast - 0.01f) {
-            beach *= mapSettings_.lakeBeach;
-            RiverHit hit;
-            if (rivers_->query(x, z, beach + 1.0f, hit)) beach *= std::clamp(hit.halfWidth, 0.2f, 1.0f);
-        } else if (mapBody(x, z) > 0) {
-            beach *= mapSettings_.lakeBeach;
-        }
-    }
-    return coast > -beach ? Ground::Sand : inland;
+    // Plage de largeur variable (40 % à 140 % de la largeur moyenne, par
+    // taches de 25 m et de 6 m) ; ragged : un peu plus ou un peu moins large
+    // (sol dessiné : une valeur par symbole, bord en dégradé et non en ligne).
+    const float beach = mapSettings_.beach * (1.0f + ragged) *
+                        (0.4f + 0.65f * valueNoise(x * 0.04f, z * 0.04f, seed_ + 71U) + 0.35f * valueNoise(x * 0.16f, z * 0.16f, seed_ + 72U));
+    if (coast <= -beach) return inland;
+    // Lacs et rivières : plages étroites (bandes de galets et de sable).
+    // Sable si l'on est sur la plage de la mer (ou du lac) ou sur celle de la
+    // rivière : pas de coupure là où l'eau la plus proche change.
+    // (mapBody : sur la terre, numéro de l'eau la plus proche.)
+    const float narrow = beach * mapSettings_.lakeBeach;
+    if (seaCoastDistance(x, z) > -(mapBody(x, z) > 0 ? narrow : beach)) return Ground::Sand;
+    // Ruisseau de moins de 2 m (près d'une source) : bande plus étroite
+    // encore, qui s'amincit avec lui.
+    RiverHit hit;
+    if (rivers_ && rivers_->query(x, z, narrow, hit) && hit.signedDistance > -narrow * std::clamp(hit.halfWidth, 0.2f, 1.0f)) return Ground::Sand;
+    return inland;
 }
 
-Ground Island::groundAt(float x, float z, int biomeId) const {
-    if (map_) return mapGround(x, z, coastDistance(x, z), biomeId);
+Ground Island::groundAt(float x, float z, int biomeId, float ragged) const {
+    if (map_) return mapGround(x, z, coastDistance(x, z), biomeId, ragged);
     return groundAt(x, z);
 }
 

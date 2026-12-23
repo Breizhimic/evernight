@@ -25,11 +25,13 @@ public:
     AsciiPass& operator=(const AsciiPass&) = delete;
     ~AsciiPass();
 
-    // ramp : rampe de symboles du moins au plus encré (vide = celle du
+    bool load(const std::string& vertexPath, const std::string& fragmentPath, const GlyphAtlas& atlas);
+    // Rampe de symboles du moins au plus encré (vide, ou sans appel : celle du
     // personnage).
-    bool load(const std::string& vertexPath, const std::string& fragmentPath, const GlyphAtlas& atlas,
-              const std::string& ramp = {});
     void setRamp(const std::string& ramp, const GlyphAtlas& atlas);
+    // Feuillages : rampes d'un conifère à gauche, au milieu, à droite (trois
+    // mots de même longueur), après celle des feuilles (stone_text.fs).
+    void setLeafRamps(const std::string& leaves, const std::string& needles, const GlyphAtlas& atlas);
     void unload();
 
     // Image cachée : (re)créée si la taille de l'écran a changé.
@@ -50,9 +52,6 @@ public:
     // personnage est un sprite, à la profondeur de ses pieds). -1 : celle
     // de l'image cachée.
     float forcedDepth = -1.0f;
-    // >= 0 : rien n'est dessiné sous cette ligne de l'écran (pixels depuis
-    // le haut) : jambes cachées sous la surface de l'eau (vue 2D).
-    float clipBelowY = -1.0f;
     // Pierre en blocs de texte (stone_text.fs) : fond entre les lettres
     // (fraction de leur couleur) et épaississement des traits.
     float backgroundScale = 0.14f;
@@ -67,19 +66,20 @@ public:
     Vector2 glyphBox{0.60f, 0.85f};
 
 private:
-    void beginRegion() const;   // test scissor sur la zone utile
+    void beginRegion(float margin = 0.0f) const;   // test scissor sur la zone utile, agrandie de margin px
     RenderTexture2D target_{};
     Shader shader_{};
     unsigned int vao_ = 0;
     unsigned int vbo_ = 0;
     std::vector<float> ramp_;          // cases d'atlas, du moins au plus encré (-1 = vide)
+    int needles_ = 0;                  // symboles par côté d'un conifère, à la fin de ramp_
     float edgeGlyphs_[4] = {-1, -1, -1, -1};   // | - / \ .
 
     int locAtlas_ = -1, locColor_ = -1, locDepth_ = -1;
     int locScreen_ = -1, locAnchor_ = -1, locCell_ = -1, locCellInAtlas_ = -1;
     int locAtlasColumns_ = -1, locAtlasSize_ = -1, locSdfPerTexel_ = -1, locSoft_ = -1;
-    int locRamp_ = -1, locRampCount_ = -1, locEdgeGlyphs_ = -1, locEdgeThreshold_ = -1, locExposure_ = -1;
-    int locForcedDepth_ = -1, locClipBelow_ = -1, locBackgroundScale_ = -1, locBold_ = -1;
+    int locRamp_ = -1, locRampCount_ = -1, locNeedles_ = -1, locEdgeGlyphs_ = -1, locEdgeThreshold_ = -1, locExposure_ = -1;
+    int locForcedDepth_ = -1, locBackgroundScale_ = -1, locBold_ = -1;
 };
 
 }  // namespace render

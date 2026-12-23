@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <utility>
 
 namespace world {
 
@@ -56,9 +58,58 @@ std::vector<Place> loadPlaces(const std::string& path) {
         if (!readString(line, "name", p.name) || !readNumber(line, "x", p.x) || !readNumber(line, "z", p.z)) continue;
         readString(line, "kind", p.kind);
         p.port = line.find("\"port\": true") != std::string::npos;
+        p.walls = line.find("\"walls\": true") != std::string::npos;
+        readNumber(line, "population", p.population);
+        readString(line, "realm", p.realm);
+        readString(line, "faith", p.faith);
+        p.originX = p.x;
+        p.originZ = p.z;
         out.push_back(std::move(p));
     }
     return out;
+}
+
+Trade hallTrade(const std::string& kind) {
+    if (kind == "inns") return Trade::Inn;
+    if (kind == "guild-halls") return Trade::Guild;
+    if (kind == "merchant-houses") return Trade::Market;
+    if (kind == "customs-houses") return Trade::Customs;
+    if (kind == "libraries") return Trade::Library;
+    return Trade::None;
+}
+
+Site siteOf(const std::string& kind) {
+    static const std::pair<const char*, Site> kSites[] = {
+        {"capital", Site::Town},         {"city", Site::Town},
+        {"town", Site::Town},            {"village", Site::Town},
+        {"fort", Site::Town},            {"inns", Site::Hall},
+        {"merchant-houses", Site::Hall}, {"guild-halls", Site::Hall},
+        {"customs-houses", Site::Hall},  {"libraries", Site::Hall},
+        {"lighthouses", Site::Lighthouse}, {"ruins", Site::Ruin},
+        {"dungeons", Site::Ruin},        {"sacred-forests", Site::Ruin},
+        {"sacred-palm-groves", Site::Ruin}, {"necropolises", Site::Graves},
+        {"battlefields", Site::Graves},  {"brigands", Site::Camp},
+        {"mines", Site::Mine},           {"caves", Site::Cave},
+        {"statues", Site::Statue},
+    };
+    for (const auto& [name, site] : kSites) {
+        if (kind == name) return site;
+    }
+    return Site::None;
+}
+
+int guards(const std::string& kind) {
+    if (kind == "necropolises") return 6;
+    if (kind == "dungeons" || kind == "brigands") return 4;
+    if (kind == "ruins" || kind == "battlefields") return 3;
+    return 0;
+}
+
+bool nearTown(const std::vector<Place>& places, float x, float z, float distance) {
+    for (const Place& p : places) {
+        if (siteOf(p.kind) == Site::Town && std::hypot(p.x - x, p.z - z) < p.radius + distance) return true;
+    }
+    return false;
 }
 
 const Place* findPlace(const std::vector<Place>& places, const std::string& name) {

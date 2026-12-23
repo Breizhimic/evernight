@@ -1,8 +1,10 @@
 #include "world/villagers.h"
 
+#include "world/angles.h"
 #include "world/island.h"
 #include "world/noise.h"
 #include "world/prop_grid.h"
+#include "world/roads.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,12 +13,14 @@ namespace world {
 
 namespace {
 
-constexpr float kPi = 3.14159265f;
+constexpr float kArrived = 1.5f;   // m : un voyageur est arrivé au point visé de sa route
+constexpr float kVain = 8.0f;      // s : il renonce à un but dont il n'approche plus
 
-float angleDelta(float from, float to) {
-    float d = std::fmod(to - from + kPi, 2.0f * kPi);
-    if (d < 0.0f) d += 2.0f * kPi;
-    return d - kPi;
+void aim(Villager& v, float x, float z) {
+    v.targetX = x;
+    v.targetZ = z;
+    v.nearest = 1e9f;
+    v.vain = 0.0f;
 }
 
 }  // namespace
@@ -37,7 +41,8 @@ bool clearSpot(const Island& island, const PropGrid* props, float x, float z, fl
     return free;
 }
 
-void Villagers::place(const Island& island, const PropGrid* props, const std::vector<Place>& places, int looks) {
+void Villagers::place(const Island& island, const PropGrid* props, const std::vector<Place>& places, const PropSettings& settings, int looks,
+                      float roadTravelers) {
     villagers_.clear();
     if (!island.hasMap()) return;
     for (size_t pi = 0; pi < places.size(); ++pi) {
@@ -49,17 +54,14 @@ void Villagers::place(const Island& island, const PropGrid* props, const std::ve
             h = hash32(h + 0x9e3779b9U);
             return lo + static_cast<int>(h % static_cast<std::uint32_t>(hi - lo + 1));
         };
-        if (p.kind == "capital") {
-            townsfolk = roll(12, 16);
-            guards = 2;
-            roam = 20.0f;
-        } else if (p.kind == "city") {
-            townsfolk = roll(6, 10);
-            roam = 15.0f;
+        if (p.tier >= 0 && p.tier < 4) {   // ville (hameau, bourg, grande ville) ou fort
+            static constexpr float kRoam[4] = {10.0f, 15.0f, 20.0f, 12.0f};
+            const PropSettings::TownBuildings& t = settings.townBuildings[p.tier];
+            townsfolk = t.folkMax > 0 ? roll(t.folkMin, t.folkMax) : 0;
+            guards = p.kind == "capital" ? std::max(t.guards, 2) : t.guards;
+            roam = kRoam[p.tier];
         } else if (p.kind == "merchant-houses") {
             townsfolk = 3;
-        } else if (p.kind == "fort") {
-            guards = 4;
         } else if (p.kind == "inns") {
             travelers = roll(2, 3);
             roam = 8.0f;
@@ -99,24 +101,69 @@ void Villagers::place(const Island& island, const PropGrid* props, const std::ve
             villagers_.push_back(v);
         }
     }
+    // Voyageurs des routes et chemins (pas les rues) : un tous les ~1 /
+    // road_travelers km, qui part dans un sens au hasard.
+    const RoadNetwork* roads = island.roads();
+    if (roads == nullptr || roadTravelers <= 0.0f) return;
+    const float spacing = 1000.0f / roadTravelers;
+    float walked = 0.0f, next = 0.5f * spacing;
+    for (size_t r = 0; r < roads->routes().size(); ++r) {
+        const RoadNetwork::Route& route = roads->routes()[r];
+        if (route.kind > 2 || route.x.size() < 2) continue;
+        for (size_t i = 1; i < route.x.size(); ++i) {
+            walked += std::hypot(route.x[i] - route.x[i - 1], route.z[i] - route.z[i - 1]);
+            if (walked < next) continue;
+            Villager v;
+            v.seed = hash32(static_cast<std::uint32_t>(r) * 2654435761U ^ static_cast<std::uint32_t>(i) * 40503U ^ 0x7a11e5U);
+            next = walked + spacing * (0.5f + unitFloat(v.seed));
+            v.x = route.x[i];
+            v.z = route.z[i];
+            if (!clearSpot(island, props, v.x, v.z, 0.5f)) continue;
+            v.role = VillagerRole::Traveler;
+            v.route = static_cast<int>(r);
+            v.routeAt = static_cast<int>(i);
+            v.routeDir = (v.seed & 1U) != 0U ? 1 : -1;
+            v.homeX = v.x;
+            v.homeZ = v.z;
+            v.look = 1 + static_cast<int>(hash32(v.seed + 3U) % static_cast<std::uint32_t>(std::max(looks - 1, 1)));
+            v.heading = unitFloat(hash32(v.seed + 4U)) * 2.0f * kPi;
+            v.idleTime = 3.0f * unitFloat(hash32(v.seed + 6U));
+            v.walkSpeed = 1.1f + 0.3f * unitFloat(hash32(v.seed + 8U));
+            pickTarget(v, island, props);
+            villagers_.push_back(v);
+        }
+    }
 }
 
 void Villagers::pickTarget(Villager& v, const Island& island, const PropGrid* props) {
+    if (v.route >= 0 && island.roads() != nullptr) {
+        // Voyageur des routes : le point suivant ; au bout, demi-tour (après
+        // la pause d'arrivée). Arrêté ou écarté en chemin : il reprend au
+        // point le plus proche de lui.
+        const RoadNetwork::Route& r = island.roads()->routes()[static_cast<size_t>(v.route)];
+        const int last = static_cast<int>(r.x.size()) - 1;
+        const auto away = [&](int i) { return std::hypot(r.x[static_cast<size_t>(i)] - v.x, r.z[static_cast<size_t>(i)] - v.z); };
+        if (away(v.routeAt) >= kArrived) {
+            const int from = std::max(v.routeAt - 8, 0), to = std::min(v.routeAt + 8, last);
+            for (int i = from; i <= to; ++i) {
+                if (away(i) < away(v.routeAt)) v.routeAt = i;
+            }
+        }
+        if (v.routeAt <= 0 || v.routeAt >= last) v.routeDir = v.routeAt <= 0 ? 1 : -1;
+        v.routeAt = std::clamp(v.routeAt + v.routeDir, 0, last);
+        aim(v, r.x[static_cast<size_t>(v.routeAt)], r.z[static_cast<size_t>(v.routeAt)]);
+        return;
+    }
     if (v.role == VillagerRole::Guard) {
         // Ronde : de son poste à un point à 8 m, et retour.
         if (v.patrolOut) {
             const float a = unitFloat(v.seed) * 2.0f * kPi;
-            v.targetX = v.homeX + std::cos(a) * 8.0f;
-            v.targetZ = v.homeZ + std::sin(a) * 8.0f;
+            aim(v, v.homeX + std::cos(a) * 8.0f, v.homeZ + std::sin(a) * 8.0f);
         } else {
-            v.targetX = v.homeX;
-            v.targetZ = v.homeZ;
+            aim(v, v.homeX, v.homeZ);
         }
         v.patrolOut = !v.patrolOut;
-        if (!clearSpot(island, props, v.targetX, v.targetZ, 0.4f)) {
-            v.targetX = v.homeX;
-            v.targetZ = v.homeZ;
-        }
+        if (!clearSpot(island, props, v.targetX, v.targetZ, 0.4f)) aim(v, v.homeX, v.homeZ);
         return;
     }
     for (int attempt = 0; attempt < 6; ++attempt) {
@@ -125,32 +172,35 @@ void Villagers::pickTarget(Villager& v, const Island& island, const PropGrid* pr
         const float r = std::sqrt(unitFloat(hash32(random_))) * v.roam;
         const float x = v.homeX + std::cos(a) * r, z = v.homeZ + std::sin(a) * r;
         if (std::hypot(x - v.x, z - v.z) < 2.0f || !clearSpot(island, props, x, z, 0.5f)) continue;
-        v.targetX = x;
-        v.targetZ = z;
+        aim(v, x, z);
         return;
     }
-    v.targetX = v.x;
-    v.targetZ = v.z;
+    aim(v, v.x, v.z);
 }
 
 void Villagers::update(float dt, const Island& island, const PropGrid* props, float px, float pz, float radius,
                        const std::vector<Threat>& threats, std::vector<GuardStrike>& strikes) {
     std::vector<Villager*> active;
-    // Marche vers un point, à une vitesse voulue ; renvoie faux s'il bute.
+    const auto free = [&](float x, float z) { return clearSpot(island, props, x, z, kRadius) || island.bridgeAt(x, z, nullptr); };
+    // Marche vers un point, à une vitesse voulue : tout droit, sinon de biais
+    // (il contourne un tronc, un pilier, une maison) ; renvoie faux s'il bute,
+    // une fois tourné vers ce point (il pivote sur place : il sort d'un recoin).
     auto walkTo = [&](Villager& v, float tx, float tz, float wanted) {
         const float face = std::atan2(tx - v.x, tz - v.z);
         v.heading += std::clamp(angleDelta(v.heading, face), -6.0f * dt, 6.0f * dt);
         v.speed += (wanted - v.speed) * std::min(5.0f * dt, 1.0f);
         const float step = v.speed * dt;
-        const float nx = v.x + std::sin(v.heading) * step, nz = v.z + std::cos(v.heading) * step;
-        if (!clearSpot(island, props, nx, nz, kRadius)) {
-            v.speed = 0.0f;
-            return false;
+        for (const float turn : {0.0f, 0.6f, -0.6f, 1.2f, -1.2f, 1.7f, -1.7f}) {
+            const float nx = v.x + std::sin(v.heading + turn) * step, nz = v.z + std::cos(v.heading + turn) * step;
+            if (!free(nx, nz)) continue;
+            v.heading += turn * std::min(8.0f * dt, 1.0f);
+            v.stride += step;
+            v.x = nx;
+            v.z = nz;
+            return true;
         }
-        v.stride += std::hypot(nx - v.x, nz - v.z);
-        v.x = nx;
-        v.z = nz;
-        return true;
+        v.speed = 0.0f;
+        return std::fabs(angleDelta(v.heading, face)) > 0.1f;
     };
     for (Villager& v : villagers_) {
         if (std::fabs(v.x - px) > radius || std::fabs(v.z - pz) > radius) continue;
@@ -172,7 +222,9 @@ void Villagers::update(float dt, const Island& island, const PropGrid* props, fl
             if (v.swing >= 0.0f) {
                 const float before = v.swing;
                 v.swing += dt;
-                if (before < 0.5f * kSwingTime && v.swing >= 0.5f * kSwingTime && v.foe >= 0) strikes.push_back(GuardStrike{v.foe, kGuardDamage, v.x, v.z});
+                if (before < 0.5f * kSwingTime && v.swing >= 0.5f * kSwingTime && threat != nullptr && nearD < 2.2f) {
+                    strikes.push_back(GuardStrike{threat->enemy, kGuardDamage, v.x, v.z});
+                }
                 if (v.swing >= kSwingTime) v.swing = -1.0f;
             }
             const bool engage = threat != nullptr && nearD < kGuardSight && std::hypot(threat->x - v.homeX, threat->z - v.homeZ) < kGuardLeash;
@@ -195,14 +247,14 @@ void Villagers::update(float dt, const Island& island, const PropGrid* props, fl
             if (v.foe >= 0) {   // plus d'ennemi : retour au poste, puis la ronde reprend
                 v.foe = -1;
                 v.patrolOut = false;
-                v.targetX = v.homeX;
-                v.targetZ = v.homeZ;
+                aim(v, v.homeX, v.homeZ);
             }
         } else if (threat != nullptr && nearD < kFleeSight) {
             // Habitant : il court vers le centre du lieu (et y reste tant que l'ennemi est là).
             v.fleeing = true;
             v.timer = 0.0f;
-            if (std::hypot(v.homeX - v.x, v.homeZ - v.z) > 2.5f) walkTo(v, v.homeX, v.homeZ, 2.6f);
+            if (v.route >= 0) walkTo(v, 2.0f * v.x - threat->x, 2.0f * v.z - threat->z, 2.6f);   // voyageur : il s'éloigne
+            else if (std::hypot(v.homeX - v.x, v.homeZ - v.z) > 2.5f) walkTo(v, v.homeX, v.homeZ, 2.6f);
             else v.speed = std::max(v.speed - 6.0f * dt, 0.0f);
             v.idleTime += dt;
             continue;
@@ -228,13 +280,34 @@ void Villagers::update(float dt, const Island& island, const PropGrid* props, fl
             continue;
         }
         const float dx = v.targetX - v.x, dz = v.targetZ - v.z, d = std::hypot(dx, dz);
+        if (v.route >= 0 && d < kArrived) {   // voyageur des routes : il continue ; au bout, une longue pause
+            const int last = island.roads() != nullptr ? static_cast<int>(island.roads()->routes()[static_cast<size_t>(v.route)].x.size()) - 1 : 0;
+            if (v.routeAt > 0 && v.routeAt < last) {
+                pickTarget(v, island, props);
+            } else {
+                v.timer = 20.0f + 20.0f * unitFloat(hash32(v.seed + static_cast<std::uint32_t>(v.stride)));
+                v.idleTime = 0.0f;
+            }
+            continue;
+        }
         if (d < 0.4f) {   // arrivé : une pause
             random_ = hash32(random_ + v.seed);
             v.timer = (v.role == VillagerRole::Guard ? 2.0f : 3.0f) + 7.0f * unitFloat(random_);
             v.idleTime = 0.0f;
             continue;
         }
-        if (!walkTo(v, v.targetX, v.targetZ, v.walkSpeed)) v.timer = 1.0f;   // bute : une pause, puis ailleurs
+        if (d < v.nearest - 0.25f) {
+            v.nearest = d;
+            v.vain = 0.0f;
+        } else {
+            v.vain += dt;
+        }
+        // Bute, ou va et vient devant un creux, un mur : une pause, puis
+        // ailleurs (voyageur : demi-tour).
+        if (!walkTo(v, v.targetX, v.targetZ, v.walkSpeed) || v.vain > kVain) {
+            v.timer = 1.0f;
+            v.routeDir = -v.routeDir;
+        }
     }
     // Ils s'écartent les uns des autres (deux emprises qui se chevauchent :
     // chacun recule de la moitié), sans entrer dans un obstacle.
@@ -248,11 +321,11 @@ void Villagers::update(float dt, const Island& island, const PropGrid* props, fl
             const float d = std::hypot(dx, dz);
             if (d >= kGap) continue;
             const float ux = d > 1e-4f ? dx / d : 1.0f, uz = d > 1e-4f ? dz / d : 0.0f, push = 0.5f * (kGap - d);
-            if (clearSpot(island, props, a.x - ux * push, a.z - uz * push, kRadius)) {
+            if (free(a.x - ux * push, a.z - uz * push)) {
                 a.x -= ux * push;
                 a.z -= uz * push;
             }
-            if (clearSpot(island, props, b.x + ux * push, b.z + uz * push, kRadius)) {
+            if (free(b.x + ux * push, b.z + uz * push)) {
                 b.x += ux * push;
                 b.z += uz * push;
             }

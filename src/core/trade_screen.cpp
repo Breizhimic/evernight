@@ -1,46 +1,17 @@
 #include "core/trade_screen.h"
 
 #include "core/inventory_screen.h"
+#include "core/ui_common.h"
 
 #include <algorithm>
 #include <cmath>
 
 namespace core {
 
-namespace {
-
-// Couleurs : celles du menu et de l'inventaire.
-const Color kGold{200, 176, 120, 255};
-const Color kTitle{240, 220, 170, 255};
-const Color kText{214, 204, 184, 255};
-const Color kDim{150, 140, 122, 255};
-const Color kFaint{96, 90, 80, 255};
-const Color kBad{220, 110, 90, 255};
-const Color kNote{226, 196, 130, 255};
-
-Color rarityColor(int rarity) {
-    switch (rarity) {
-        case 1: return Color{110, 170, 100, 255};
-        case 2: return Color{96, 146, 214, 255};
-        case 3: return Color{176, 110, 214, 255};
-        default: return Color{92, 86, 76, 255};
-    }
-}
-
-
-}  // namespace
-
 bool TradeScreen::load(const std::string& fontPath) {
     unload();
-    std::vector<int> codepoints;
-    for (int c = 32; c < 127; ++c) codepoints.push_back(c);
-    for (int c = 160; c < 256; ++c) codepoints.push_back(c);
-    for (int c : {0x0152, 0x0153, 0x2013, 0x2014, 0x2019, 0x2026, 0x2190, 0x2191, 0x2192, 0x2193, 0x25B8, 0x25C6, 0x00D7}) codepoints.push_back(c);
-    font_ = LoadFontEx(fontPath.c_str(), 48, codepoints.data(), static_cast<int>(codepoints.size()));
-    if (font_.texture.id == 0) return false;
-    GenTextureMipmaps(&font_.texture);
-    SetTextureFilter(font_.texture, TEXTURE_FILTER_TRILINEAR);
-    return true;
+    font_ = loadUiFont(fontPath);
+    return font_.texture.id != 0;
 }
 
 void TradeScreen::unload() {
@@ -137,7 +108,7 @@ bool TradeScreen::act(Inventory& inventory, const ItemCatalog& catalog, world::M
         // Sac plein (plus de place, ou trop lourd) : pas d'achat.
         const Inventory::Carry carry = inventory.canCarry(catalog, r.item);
         if (carry == Inventory::Carry::TooHeavy) {
-            say("Le sac est plein : " + d.name + " est trop lourd.");
+            say("Trop lourd à porter : " + d.name + ".");
             return false;
         }
         if (carry == Inventory::Carry::NoRoom || inventory.add(catalog, r.item, 1) > 0) {
@@ -153,6 +124,10 @@ bool TradeScreen::act(Inventory& inventory, const ItemCatalog& catalog, world::M
         return true;
     }
     // Vendre un objet du sac.
+    if (d.quest) {
+        say(d.name + " : une quête en a besoin.");
+        return false;
+    }
     if (merchant.gold < cost) {
         say("Le marchand n'a plus assez d'or.");
         return false;
@@ -205,7 +180,11 @@ TradeScreen::Command TradeScreen::update(Inventory& inventory, const ItemCatalog
     for (int side = 0; side < 2; ++side) {
         if (!CheckCollisionPointRec(mouse, l.lists[side])) continue;
         const float wheel = GetMouseWheelMove();
-        if (wheel != 0.0f) scroll_[side] = std::clamp(scroll_[side] - static_cast<int>(wheel), 0, std::max(counts[side] - l.visible, 0));
+        if (wheel != 0.0f) {
+            // Le choix suit la liste : keepVisible, plus bas, la ramènerait sur lui.
+            scroll_[side] = std::clamp(scroll_[side] - (wheel > 0.0f ? 1 : -1), 0, std::max(counts[side] - l.visible, 0));
+            focus_[side] = std::clamp(focus_[side], scroll_[side], scroll_[side] + l.visible - 1);
+        }
         for (int r = 0; r < l.visible; ++r) {
             const int row = scroll_[side] + r;
             if (row < counts[side] && CheckCollisionPointRec(mouse, rowRect(l, side, r))) {
@@ -254,16 +233,13 @@ void TradeScreen::draw(const Inventory& inventory, const ItemCatalog& catalog, c
 
     // Voile, cadre à double trait, titre.
     DrawRectangle(0, 0, static_cast<int>(sw), static_cast<int>(sh), Color{3, 5, 8, 200});
-    DrawRectangleRec(l.frame, Color{10, 12, 17, 246});
-    DrawRectangleLinesEx(l.frame, std::max(1.0f, 2.0f * k), kGold);
-    DrawRectangleLinesEx(Rectangle{l.frame.x + 6.0f * k, l.frame.y + 6.0f * k, l.frame.width - 12.0f * k, l.frame.height - 12.0f * k}, 1.0f,
-                         Color{200, 176, 120, 60});
-    const std::string title = "Marchand  ·  " + merchant.place;
+    frameBox(l.frame, k);
+    const std::string title = merchant.place.empty() ? merchant.title : merchant.title + "  ·  " + merchant.place;   // colporteur : pas de lieu
     const float ts = 28.0f * k;
     text(title, Vector2{l.frame.x + 0.5f * (l.frame.width - measure(title, ts)), l.frame.y + 14.0f * k}, ts, kTitle);
 
-    const char* const names[2] = {"À vendre", "Ton sac"};
-    const std::string golds[2] = {"Or du marchand  " + std::to_string(merchant.gold), "Ton or  " + std::to_string(inventory.gold)};
+    const char* const names[2] = {"À vendre", "Votre sac"};
+    const std::string golds[2] = {"Or du marchand  " + std::to_string(merchant.gold), "Votre or  " + std::to_string(inventory.gold)};
     for (int side = 0; side < 2; ++side) {
         const Rectangle& r = l.lists[side];
         DrawRectangleRec(r, Color{16, 18, 25, 235});
@@ -274,7 +250,7 @@ void TradeScreen::draw(const Inventory& inventory, const ItemCatalog& catalog, c
 
         const std::vector<Row> list = rows(side, inventory, catalog, merchant);
         if (list.empty()) {
-            text(side == 0 ? "Il n'a plus rien à vendre." : "Ton sac est vide.", Vector2{r.x + 14.0f * k, r.y + 44.0f * k}, 16.0f * k, kFaint);
+            text(side == 0 ? "Il n'a plus rien à vendre." : "Votre sac est vide.", Vector2{r.x + 14.0f * k, r.y + 44.0f * k}, 16.0f * k, kFaint);
         }
         for (int v = 0; v < l.visible; ++v) {
             const int row = scroll_[side] + v;
@@ -295,7 +271,7 @@ void TradeScreen::draw(const Inventory& inventory, const ItemCatalog& catalog, c
             // marchand), ou si le sac ne peut pas le prendre (place, poids).
             const int cost = price(d, side, sellRate);
             const bool payable = side == 0 ? inventory.gold >= cost && inventory.canCarry(catalog, e.item) == Inventory::Carry::Ok : merchant.gold >= cost;
-            const std::string p = std::to_string(cost) + " or";
+            const std::string p = side == 1 && d.quest ? std::string("—") : std::to_string(cost) + " or";
             text(p, Vector2{rr.x + rr.width - 10.0f * k - measure(p, ns), rr.y + 0.5f * (rr.height - ns)}, ns, payable ? kGold : kBad);
         }
         // Défilement : flèches quand il y a plus de lignes que de place.
@@ -328,33 +304,17 @@ void TradeScreen::draw(const Inventory& inventory, const ItemCatalog& catalog, c
         text(facts, Vector2{x + measure(d.name, 21.0f * k) + 16.0f * k, y + 4.0f * k}, 15.0f * k, kDim);
         y += 32.0f * k;
         // Description, coupée à la largeur de la fiche (deux lignes au plus).
-        const float s = 16.0f * k, width = l.details.width - 28.0f * k;
-        std::string line, word;
-        int lines = 0;
-        for (size_t i = 0; i <= d.text.size() && lines < 2; ++i) {
-            const char c = i < d.text.size() ? d.text[i] : ' ';
-            if (c != ' ') {
-                word += c;
-                continue;
-            }
-            if (word.empty()) continue;
-            const std::string candidate = line.empty() ? word : line + " " + word;
-            if (measure(candidate, s) > width && !line.empty()) {
-                text(line, Vector2{x, y}, s, kDim);
-                y += 21.0f * k;
-                ++lines;
-                line = word;
-            } else {
-                line = candidate;
-            }
-            word.clear();
+        const float s = 16.0f * k;
+        const std::vector<std::string> lines = wrap(font_, d.text, s, l.details.width - 28.0f * k);
+        for (size_t i = 0; i < std::min<size_t>(lines.size(), 2); ++i) {
+            text(lines[i], Vector2{x, y}, s, kDim);
+            y += 21.0f * k;
         }
-        if (!line.empty() && lines < 2) text(line, Vector2{x, y}, s, kDim);
         const std::string action = showSide == 0 ? "Entrée, double-clic, clic droit : acheter" : "Entrée, double-clic, clic droit : vendre";
         text(action, Vector2{l.details.x + l.details.width - 14.0f * k - measure(action, 15.0f * k), l.details.y + l.details.height - 24.0f * k},
              15.0f * k, kGold);
     } else {
-        text("Survole un objet pour le voir.", Vector2{x, l.details.y + 12.0f * k}, 16.0f * k, kFaint);
+        text("Survolez un objet pour le voir.", Vector2{x, l.details.y + 12.0f * k}, 16.0f * k, kFaint);
     }
 
     // Message (achat, vente, refus), aide.
@@ -363,7 +323,7 @@ void TradeScreen::draw(const Inventory& inventory, const ItemCatalog& catalog, c
         const unsigned char a = static_cast<unsigned char>(255.0f * std::min(noteTime_ / 0.5f, 1.0f));
         text(note_, Vector2{l.details.x + 14.0f * k, l.details.y + l.details.height - 26.0f * k}, s, Color{kNote.r, kNote.g, kNote.b, a});
     }
-    const std::string hint = "Clic : choisir  ·  double-clic, clic droit, Entrée : acheter / vendre  ·  molette : défiler  ·  Échap, E : fermer";
+    const std::string hint = "Clic : choisir  ·  double-clic, clic droit, Entrée : acheter / vendre  ·  molette : défiler  ·  Échap : fermer";
     const float hs = 14.0f * k;
     text(hint, Vector2{l.frame.x + 0.5f * (l.frame.width - measure(hint, hs)), l.frame.y + l.frame.height - 26.0f * k}, hs, kFaint);
 }

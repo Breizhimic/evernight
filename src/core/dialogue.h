@@ -1,5 +1,7 @@
 #pragma once
 
+#include "world/enemies.h"
+
 #include <array>
 #include <string>
 #include <utility>
@@ -14,7 +16,11 @@ struct Dialogue {
     std::array<std::vector<std::string>, 3> lines;   // dans l'ordre de world::VillagerRole
     float rumorChance = 0.4f;
     float rumorRange = 4000.0f;   // m
-    std::string campSkeleton, campWolf, campSpider, chest, town;
+    std::array<std::string, world::kCampGroups> camps;   // par sorte de camp (vide : on n'en parle pas)
+    std::string chest, town;
+    // Exercice de combat : l'offre, une leçon par étape (App::Drill), la fin, le cadeau.
+    std::string drillOffer, drillEnd, drillGift;
+    std::array<std::string, 5> drills;
 
     bool load(const std::string& path);
 

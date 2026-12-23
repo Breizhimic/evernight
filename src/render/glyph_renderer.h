@@ -48,8 +48,10 @@ public:
     // (0, 0 = jamais).
     Vector2 bladeFade{28.0f, 42.0f};
 
-    // Ce qui écarte l'herbe : x, z (m), rayon (m), force (0 = inactif).
-    static constexpr int kMaxPushers = 8;   // = taille du tableau dans glyph.vs
+    // Ce qui écarte l'herbe : x, z (m), rayon (m), force (0 = inactif). Un
+    // chemin : 0 (le joueur), puis 1, 2... (sa traînée, de la plus récente à
+    // la plus ancienne) ; l'herbe est écartée le long des segments.
+    static constexpr int kMaxPushers = 16;   // = taille du tableau dans glyph.vs
     std::array<Vector4, kMaxPushers> pushers{};
 
     // Ombres portées de la vue 2D (ShadowMap2D) : texture (0 = aucune),
@@ -83,7 +85,7 @@ private:
     int locTime_ = -1;
     int locWindDir_ = -1;
     int locWindStrength_ = -1;
-    int locPushers_ = -1;
+    int locPushers_ = -1, locPushBox_ = -1;
     int locBladeFade_ = -1;
     int locWindOffset_ = -1;
     int locShadowMap_ = -1, locShadowMapOn_ = -1, locShadowLight_ = -1, locShadowStrength_ = -1;

@@ -1,6 +1,7 @@
 #include "render/atmosphere.h"
 
 #include "render/glyph_atlas.h"
+#include "render/ground_builder.h"
 #include "world/noise.h"
 
 #include <raymath.h>
@@ -14,19 +15,6 @@ namespace render {
 namespace {
 
 constexpr int kFlameParticles = 140;   // par foyer (dont ~15 % de braises)
-
-std::vector<int> atlasIndices(const std::string& symbols, const GlyphAtlas& atlas) {
-    std::vector<int> out;
-    int count = 0;
-    int* codepoints = LoadCodepoints(symbols.c_str(), &count);
-    for (int i = 0; i < count; ++i) {
-        const int index = atlas.indexOf(codepoints[i]);
-        if (index >= 0) out.push_back(index);
-        else TraceLog(LOG_WARNING, "ATMOSPHERE: U+%04X not in atlas", codepoints[i]);
-    }
-    UnloadCodepoints(codepoints);
-    return out;
-}
 
 // Suite pseudo-aléatoire reproductible.
 struct Random {
@@ -74,8 +62,8 @@ void Atmosphere::build(const FireStyle& fire, const RainStyle& rain, const Glyph
     Random rng{12345U};
 
     // Flammes et braises (mêmes particules pour tous les foyers).
-    const std::vector<int> flames = atlasIndices(fire.flameSymbols, atlas);
-    const std::vector<int> embers = atlasIndices(fire.emberSymbols, atlas);
+    const std::vector<int> flames = glyphIndices(fire.flameSymbols, atlas);
+    const std::vector<int> embers = glyphIndices(fire.emberSymbols, atlas);
     std::vector<GlyphInstance> fireParticles;
     for (int i = 0; i < kFlameParticles && !flames.empty(); ++i) {
         const bool ember = !embers.empty() && rng.next() < 0.15f;
@@ -95,7 +83,7 @@ void Atmosphere::build(const FireStyle& fire, const RainStyle& rain, const Glyph
     flames_.upload(fireParticles);
 
     // Pluie.
-    const std::vector<int> drops = atlasIndices(rain.symbols, atlas);
+    const std::vector<int> drops = glyphIndices(rain.symbols, atlas);
     std::vector<GlyphInstance> rainParticles;
     for (int i = 0; i < rain.drops && !drops.empty(); ++i) {
         GlyphInstance g;
@@ -119,7 +107,7 @@ void Atmosphere::build(const FireStyle& fire, const RainStyle& rain, const Glyph
 
     // Éclaboussures : chacune réapparaît sans cesse à un endroit tiré au
     // hasard (calculé par le shader), au rythme de la pluie.
-    const std::vector<int> splashGlyphs = atlasIndices(rain.splashSymbols, atlas);
+    const std::vector<int> splashGlyphs = glyphIndices(rain.splashSymbols, atlas);
     std::vector<GlyphInstance> splashParticles;
     for (int i = 0; i < rain.splashes && !splashGlyphs.empty(); ++i) {
         GlyphInstance g;
@@ -166,7 +154,6 @@ void Atmosphere::drawFires(const Camera3D& camera, const std::vector<LightSource
     setCamera(camera, 1);
     const Shader& s = particles_.shader();
     for (const LightSource& src : sources) {
-        if (src.kind == LightSource::Kind::Lantern) continue;
         const bool brazier = src.kind == LightSource::Kind::Brazier;
         // Le foyer est un peu sous la lumière (la lumière est au cœur des flammes).
         const Vector3 base{src.position.x, src.position.y - (brazier ? 0.35f : 0.2f), src.position.z};

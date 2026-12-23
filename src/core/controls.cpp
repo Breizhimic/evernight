@@ -37,11 +37,16 @@ constexpr ActionInfo kActions[Controls::kActionCount] = {
     {"interact", "Interagir (barque, cheval...)", {KEY_E, 0}},
     {"call_horse", "Appeler son cheval", {KEY_H, 0}},
     {"inventory", "Inventaire", {KEY_I, 0}},
+    {"journal", "Journal des quêtes", {KEY_J, 0}},
+    {"guide", "Montrer la direction", {KEY_G, 0}},
     {"quick1", "Raccourci 1", {KEY_ONE, KEY_KP_1}},
     {"quick2", "Raccourci 2", {KEY_TWO, KEY_KP_2}},
     {"quick3", "Raccourci 3", {KEY_THREE, KEY_KP_3}},
     {"quick4", "Raccourci 4", {KEY_FOUR, KEY_KP_4}},
     {"attack", "Attaquer", {Controls::kMouseBase + MOUSE_BUTTON_LEFT, 0}},
+    {"block", "Parer (bouclier)", {Controls::kMouseBase + MOUSE_BUTTON_RIGHT, 0}},
+    {"dodge", "Esquiver", {KEY_LEFT_CONTROL, 0}},
+    {"bell", "Sonner la cloche à main", {KEY_F, 0}},
 };
 
 const ActionInfo& info(Action action) { return kActions[static_cast<int>(action)]; }
@@ -123,7 +128,6 @@ std::string Controls::write() const {
 }
 
 const char* Controls::actionName(Action action) { return info(action).name; }
-const char* Controls::actionId(Action action) { return info(action).id; }
 
 std::string Controls::keyName(int key) {
     if (isMouse(key)) {

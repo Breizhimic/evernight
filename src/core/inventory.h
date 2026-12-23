@@ -36,6 +36,14 @@ struct ItemDef {
     int stack = 1;                    // nombre max par case
     std::vector<std::string> look;    // maillages du personnage montrés quand porté (Knight_Helmet...)
     std::string model;                // tenu en main : modèle (assets/models/kaykit/items/<model>.gltf)
+    bool quest = false;               // objet de quête : ne se vend pas
+    std::string book;                 // livre : [book.<id>] de lore.ini (se lit depuis l'inventaire)
+    // Forge (forge, forge1..3) : chaque niveau est un objet à part, « longsword_1 »,
+    // fait au chargement d'après celui de base (dont il garde l'image et le modèle).
+    std::string base;                 // id de l'objet de base (le sien s'il n'est pas renforcé)
+    std::string forged;               // id du niveau suivant (vide : pas de suite)
+    int forgeGold = 0;                // ce qu'il faut pour y passer : or, et objets (id, nombre)
+    std::vector<std::pair<std::string, int>> forgeNeeds;
 };
 
 class ItemCatalog {
@@ -76,8 +84,13 @@ public:
 
     // Marchands (section [merchant]) : ce que tous vendent (objet, nombre),
     // objets dont chacun tire `sometimesCount` (un de chaque), son or, et la
-    // part de la valeur qu'il paie quand on lui vend.
+    // part de la valeur qu'il paie quand on lui vend. Marchands de métier
+    // (sections [merchant.<sorte>], sortes dans [merchant] kinds) : forgeron,
+    // aubergiste, prêtre, et les sortes d'étals ([merchant] stalls).
     struct MerchantStock {
+        std::string kind;                    // sorte ("" : marchand de la ville)
+        std::string title = "Marchand";      // titre (écran d'échange)
+        std::string talk = "parler au marchand";   // invite (Interagir)
         std::vector<std::pair<std::string, int>> always;
         std::vector<std::string> sometimes;
         int sometimesCount = 0;
@@ -85,6 +98,10 @@ public:
         float sellRate = 0.5f;
     };
     MerchantStock merchant;
+    std::vector<MerchantStock> trades;       // marchands de métier
+    std::vector<std::string> stallKinds;     // sortes des étals (tirées par étal)
+    // Stock de cette sorte (celui du marchand de la ville si elle manque).
+    const MerchantStock& stockOf(const std::string& kind) const;
 
 private:
     std::vector<ItemDef> items_;
@@ -98,8 +115,6 @@ struct ItemStack {
 };
 
 struct CharacterStats {
-    int health = 100, healthMax = 100;
-    int stamina = 100, staminaMax = 100;
     int attack = 0, armor = 0;
     float weight = 0.0f, maxWeight = 40.0f;
 };
@@ -116,20 +131,26 @@ public:
     int add(const ItemCatalog& catalog, int item, int count);
     // Porter l'objet de la case `bagIndex` sur `slot` (échange avec ce qui y
     // était). Les objets à utiliser vont dans un raccourci (toute la pile).
+    // Partout ici, deux piles du même objet se versent l'une dans l'autre au
+    // lieu de s'échanger, tant qu'il y a de la place.
     bool equip(const ItemCatalog& catalog, int bagIndex, Slot slot);
-    // Idem, sur la case qui lui convient (la première libre pour les anneaux
-    // et les raccourcis).
+    // Idem, sur la case qui lui convient (une pile du même objet à compléter,
+    // sinon la première libre pour les anneaux et les raccourcis).
     bool equipAuto(const ItemCatalog& catalog, int bagIndex);
-    // Remettre dans le sac (dans `bagIndex` si elle est libre, sinon la
-    // première case libre).
-    bool unequip(Slot slot, int bagIndex = -1);
+    // Remettre dans le sac (dans `bagIndex` si elle est libre, sinon les
+    // piles du même objet, puis la première case libre).
+    bool unequip(const ItemCatalog& catalog, Slot slot, int bagIndex = -1);
     // Déplacer d'une case d'équipement à une autre (anneaux, raccourcis).
     bool moveSlot(const ItemCatalog& catalog, Slot from, Slot to);
-    void swapBag(int a, int b);
+    void swapBag(const ItemCatalog& catalog, int a, int b);   // de a vers b
     // Utiliser l'objet d'un raccourci : en retire un ; renvoie l'objet
     // utilisé (-1 : case vide, ou objet qui ne s'utilise pas).
     int use(const ItemCatalog& catalog, Slot slot);
     int freeBagIndex() const;
+    // Combien en porte-t-on (sac et équipement) ; en retirer jusqu'à `count`
+    // (le sac d'abord), renvoie le nombre retiré.
+    int countOf(int item) const;
+    int take(int item, int count);
     // Peut-on prendre un objet de plus : Room (une case libre, ou une pile de
     // cet objet pas encore pleine) et Weight (le poids porté plus le sien ne
     // dépasse pas maxWeight). Ok : les deux.

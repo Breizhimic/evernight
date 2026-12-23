@@ -30,15 +30,10 @@ uniform float textMode;
 // de la pente est de l'herbe (glyphes du sol).
 uniform float cliffNormalY;
 
+#include "noise.glsl"
 #include "lighting.glsl"
 
 out vec4 finalColor;
-
-float hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
-}
 
 void main() {
     vec3 n = normalize(worldNormal);
@@ -71,14 +66,12 @@ void main() {
     vec2 local = cellCoord - cellId;
     float cellRandom = hash12(cellId + axis * 1000.0);
 
-    // Lumière reçue au centre de la case (lune + feux) ; un peu plus sombre
-    // près du sol (occlusion approximative) et une variation par case qui
-    // donne le grain de la pierre. Sa luminosité choisit le symbole, sa
-    // teinte colore la pierre (orange près d'un feu, bleutée sous la lune).
+    // Lumière reçue au centre de la case (lune + feux), et une variation par
+    // case qui donne le grain de la pierre. Sa luminosité choisit le symbole,
+    // sa teinte colore la pierre (orange près d'un feu, bleutée sous la lune).
     vec3 received = sceneLighting(worldPos, n, 0.0);
     float lum = dot(received, vec3(0.299, 0.587, 0.114));
-    float ground = clamp(worldPos.y * 1.5 + 0.35, 0.35, 1.0);
-    float light = lum * ground * (0.75 + 0.5 * cellRandom);
+    float light = lum * (0.75 + 0.5 * cellRandom);
     // Falaise : le dégradé de sa teinte (sombre au pied, claire en haut,
     // strates) choisit aussi les lettres (légères en bas, encrées en haut).
     if (tint.a < 0.999) light *= 0.35 + 1.0 * dot(tint.rgb, vec3(0.3333));

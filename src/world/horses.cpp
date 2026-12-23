@@ -1,5 +1,6 @@
 #include "world/horses.h"
 
+#include "world/angles.h"
 #include "world/island.h"
 #include "world/noise.h"
 #include "world/prop_grid.h"
@@ -11,18 +12,9 @@ namespace world {
 
 namespace {
 
-constexpr float kPi = 3.14159265f;
-
-float angleDelta(float from, float to) {
-    float d = std::fmod(to - from + kPi, 2.0f * kPi);
-    if (d < 0.0f) d += 2.0f * kPi;
-    return d - kPi;
-}
-
-float smoothFactor(float rate, float dt) { return 1.0f - std::exp(-rate * dt); }
-
 // Corps du cheval au sol : trois disques sur son axe (croupe, ventre,
-// poitrail), pour un animal de ~2,3 m de long et ~0,8 m de large.
+// poitrail), pour un animal de kBodyLength m de long et ~0,8 m de large.
+constexpr float kBodyLength = 2.3f;
 constexpr float kBodyOffsets[3] = {-0.75f, 0.0f, 0.75f};
 constexpr float kBodyRadius = 0.42f;
 
@@ -34,18 +26,19 @@ struct Push {
 // comme le joueur : un disque du corps entré dans une emprise ressort par
 // le chemin le plus court. Renvoie la direction de la poussée (somme des
 // normales sortantes ; nulle : aucun contact).
-Push pushOutOfProps(float& x, float& z, float heading, const PropGrid& props) {
+Push pushOutOfProps(float& x, float& z, float heading, float length, const PropGrid& props) {
     Push pushed;
+    const float size = length / kBodyLength, radius = kBodyRadius * size;
     const float sx = std::sin(heading), sz = std::cos(heading);
     for (int pass = 0; pass < 2; ++pass) {
         for (float off : kBodyOffsets) {
-            const float cx = x + sx * off, cz = z + sz * off;
+            const float cx = x + sx * off * size, cz = z + sz * off * size;
             float mx = 0.0f, mz = 0.0f;   // déplacement de ce disque
-            props.forEachNear(cx, cz, kBodyRadius + 0.5f, [&](const Prop& p) {
+            props.forEachNear(cx, cz, radius + 0.5f, [&](const Prop& p) {
                 const float px = cx + mx, pz = cz + mz;
                 const float dx = px - p.x, dz = pz - p.z;
                 if (p.kind == PropKind::Building) {
-                    const float ex = p.halfX + kBodyRadius, ez = p.halfZ + kBodyRadius;
+                    const float ex = p.halfX + radius, ez = p.halfZ + radius;
                     if (std::fabs(dx) >= ex || std::fabs(dz) >= ez) return;
                     if (ex - std::fabs(dx) < ez - std::fabs(dz)) {
                         const float out = (dx < 0.0f ? -ex : ex) - dx;
@@ -60,7 +53,7 @@ Push pushOutOfProps(float& x, float& z, float heading, const PropGrid& props) {
                 }
                 const float r = collisionRadius(p);
                 if (r <= 0.0f) return;   // tronc couché : il l'enjambe
-                const float minDist = r + kBodyRadius;
+                const float minDist = r + radius;
                 const float dist2 = dx * dx + dz * dz;
                 if (dist2 >= minDist * minDist) return;
                 const float dist = std::sqrt(dist2);
@@ -91,70 +84,97 @@ int horseCountry(int biome) {
 bool HorseHerds::walkable(const Island& island, float x, float z, float wade) const {
     const Bounds b = island.bounds();
     if (x < b.x0 + 4.0f || x > b.x1 - 4.0f || z < b.z0 + 4.0f || z > b.z1 - 4.0f) return false;
-    return island.coastDistance(x, z) <= wade && island.slopeAt(x, z) <= 0.8f * kMaxWalkSlope;
+    return (island.coastDistance(x, z) <= wade && island.slopeAt(x, z) <= 0.8f * kMaxWalkSlope) || island.bridgeAt(x, z, nullptr);
 }
 
-void HorseHerds::place(const Island& island, const PropGrid* forest, const HorseSettings& s) {
+void HorseHerds::place(const Island& island, const PropGrid* forest, const std::vector<Place>& places, const HorseSettings& s) {
     settings_ = s;
     horses_.clear();
     herdCenters_.clear();
     if (!island.hasMap()) return;   // île de test : pas de chevaux
+    const auto country = [&s](int biome) {
+        return s.biomes.empty() ? horseCountry(biome) : (std::find(s.biomes.begin(), s.biomes.end(), biome) != s.biomes.end() ? 1 : 0);
+    };
+    // Forêt (zones où poussent les arbres) : un pré dégagé, sans forêt au
+    // centre ni autour (sinon le troupeau broute sous les arbres, caché).
+    const auto open = [&](float x, float z) {
+        if (forest == nullptr) return true;
+        bool clear = forest->forestAt(x, z) < 0.05f;
+        for (int a = 0; a < 8 && clear; ++a) {
+            const float t = static_cast<float>(a) * kPi / 4.0f;
+            clear = forest->forestAt(x + std::cos(t) * s.clearing, z + std::sin(t) * s.clearing) < 0.05f;
+        }
+        return clear;
+    };
+    // Bêtes de ferme : dans un pré à moins de 90 m du bord d'une ville ou d'un village.
+    if (s.farms > 0.0f) {
+        for (const Place& p : places) {
+            if (p.radius <= 0.0f || p.tier < 0) continue;
+            const std::uint32_t seed = hash32(static_cast<std::uint32_t>(std::lround(p.originX)) * 73856093U ^
+                                              static_cast<std::uint32_t>(std::lround(p.originZ)) * 19349663U ^ s.salt);
+            const int herds = static_cast<int>(s.farms + unitFloat(seed));
+            for (int k = 0; k < herds; ++k) {
+                const std::uint32_t h = hash32(seed + 101U * static_cast<std::uint32_t>(k + 1));
+                for (std::uint32_t attempt = 0; attempt < 12; ++attempt) {
+                    const float a = unitFloat(hash32(h + 1U + 7U * attempt)) * 2.0f * kPi;
+                    const float r = p.radius + 20.0f + 70.0f * unitFloat(hash32(h + 2U + 7U * attempt));
+                    const float x = p.x + std::cos(a) * r, z = p.z + std::sin(a) * r;
+                    if (country(island.biomeAt(x, z)) == 0 || island.coastDistance(x, z) > -10.0f || !walkable(island, x, z, 0.0f) ||
+                        island.pathAt(x, z) > 0.05f || nearTown(places, x, z, 10.0f) || !open(x, z)) continue;
+                    addHerd(island, forest, x, z, h);
+                    break;
+                }
+            }
+        }
+        return;
+    }
     // Grille de 250 m : chaque case a une chance d'avoir un troupeau
     // (herdsPerKm2 x 0,0625 km², moins dans les clairières), à un point tiré
     // au hasard (six essais pour tomber sur un pré).
     constexpr float kCell = 250.0f;
     const Bounds b = island.bounds();
     const float chance = std::clamp(s.herdsPerKm2 * kCell * kCell / 1.0e6f, 0.0f, 1.0f);
-    std::uint32_t n = 0;
     for (float cz = b.z0; cz < b.z1; cz += kCell) {
         for (float cx = b.x0; cx < b.x1; cx += kCell) {
             const std::uint32_t h = hash32(static_cast<std::uint32_t>(std::lround(cx)) * 73856093U ^
-                                           static_cast<std::uint32_t>(std::lround(cz)) * 19349663U ^ 0x4045e5U);
+                                           static_cast<std::uint32_t>(std::lround(cz)) * 19349663U ^ s.salt);
             const float roll = unitFloat(h);
             if (roll >= chance) continue;
-            float x = 0.0f, z = 0.0f;
-            bool found = false;
-            for (std::uint32_t attempt = 0; attempt < 6 && !found; ++attempt) {
-                x = cx + unitFloat(hash32(h + 1U + 7U * attempt)) * kCell;
-                z = cz + unitFloat(hash32(h + 2U + 7U * attempt)) * kCell;
-                const int country = horseCountry(island.biomeAt(x, z));
-                if (country == 0 || island.coastDistance(x, z) > -15.0f || !walkable(island, x, z, 0.0f)) continue;
-                // Forêt (zones où poussent les arbres) : un pré dégagé, sans forêt
-                // au centre ni à 20 m autour (sinon le troupeau broute sous les
-                // arbres, caché) ; moins souvent dans les biomes boisés.
-                if (forest != nullptr) {
-                    bool open = forest->forestAt(x, z) < 0.05f;
-                    for (int a = 0; a < 8 && open; ++a) {
-                        const float t = static_cast<float>(a) * kPi / 4.0f;
-                        open = forest->forestAt(x + std::cos(t) * 20.0f, z + std::sin(t) * 20.0f) < 0.05f;
-                    }
-                    if (!open) continue;
-                }
-                if (country == 2 && roll >= chance * s.clearingHerds) continue;
-                found = true;
-            }
-            if (!found) continue;
-            const int herd = static_cast<int>(herdCenters_.size() / 2);
-            herdCenters_.push_back(x);
-            herdCenters_.push_back(z);
-            const int count = s.herdMin + static_cast<int>(unitFloat(hash32(h + 3U)) * static_cast<float>(s.herdMax - s.herdMin + 1));
-            for (int i = 0; i < count; ++i) {
-                const std::uint32_t hi = hash32(h + 17U * static_cast<std::uint32_t>(i + 4));
-                Horse horse;
-                const float a = unitFloat(hi) * 2.0f * kPi, r = 3.0f + 9.0f * unitFloat(hash32(hi));
-                horse.x = x + std::cos(a) * r;
-                horse.z = z + std::sin(a) * r;
-                horse.heading = unitFloat(hash32(hi + 5U)) * 2.0f * kPi;
-                if (forest != nullptr) pushOutOfProps(horse.x, horse.z, horse.heading, *forest);   // pas dans un arbre
-                if (!walkable(island, horse.x, horse.z, 0.0f)) continue;
-                horse.herd = herd;
-                horse.coat = unitFloat(hash32(hi + 6U)) < 0.25f ? 1 : 0;
-                horse.timer = 2.0f + 8.0f * unitFloat(hash32(hi + 7U));
-                horse.restTime = 10.0f * unitFloat(hash32(hi + 8U));
-                horse.seed = hash32(hi + 9U) ^ ++n;
-                horses_.push_back(horse);
+            for (std::uint32_t attempt = 0; attempt < 6; ++attempt) {
+                const float x = cx + unitFloat(hash32(h + 1U + 7U * attempt)) * kCell;
+                const float z = cz + unitFloat(hash32(h + 2U + 7U * attempt)) * kCell;
+                const int where = country(island.biomeAt(x, z));
+                if (where == 0 || island.coastDistance(x, z) > -15.0f || !walkable(island, x, z, 0.0f) || !open(x, z)) continue;
+                if (!s.biomes.empty() && nearTown(places, x, z, 40.0f)) continue;   // bêtes sauvages : loin des villes
+                if (where == 2 && roll >= chance * s.clearingHerds) continue;   // moins souvent dans les biomes boisés
+                addHerd(island, forest, x, z, h);
+                break;
             }
         }
+    }
+}
+
+void HorseHerds::addHerd(const Island& island, const PropGrid* forest, float x, float z, std::uint32_t h) {
+    const HorseSettings& s = settings_;
+    const int herd = static_cast<int>(herdCenters_.size() / 2), biome = island.biomeAt(x, z);
+    herdCenters_.push_back(x);
+    herdCenters_.push_back(z);
+    const int count = s.herdMin + static_cast<int>(unitFloat(hash32(h + 3U)) * static_cast<float>(s.herdMax - s.herdMin + 1));
+    for (int i = 0; i < count; ++i) {
+        const std::uint32_t hi = hash32(h + 17U * static_cast<std::uint32_t>(i + 4));
+        Horse horse;
+        const float a = unitFloat(hi) * 2.0f * kPi, r = 3.0f + 9.0f * unitFloat(hash32(hi));
+        horse.x = x + std::cos(a) * r;
+        horse.z = z + std::sin(a) * r;
+        horse.heading = unitFloat(hash32(hi + 5U)) * 2.0f * kPi;
+        if (forest != nullptr) pushOutOfProps(horse.x, horse.z, horse.heading, s.length, *forest);   // pas dans un arbre
+        if (!walkable(island, horse.x, horse.z, 0.0f)) continue;
+        horse.herd = herd;
+        horse.biome = biome;
+        horse.timer = 2.0f + 8.0f * unitFloat(hash32(hi + 7U));
+        horse.restTime = 10.0f * unitFloat(hash32(hi + 8U));
+        horse.seed = hash32(hi + 9U) ^ static_cast<std::uint32_t>(horses_.size() + 1);
+        horses_.push_back(horse);
     }
 }
 
@@ -178,7 +198,7 @@ bool HorseHerds::move(Horse& h, float dt, const Island& island, const PropGrid* 
         // Rochers, troncs, maisons : repoussé hors de leur emprise. Il glisse
         // le long en les frôlant ; de face, il freine (la part de vitesse
         // dirigée vers l'objet est perdue).
-        const Push n = pushOutOfProps(nx, nz, h.heading, *props);
+        const Push n = pushOutOfProps(nx, nz, h.heading, settings_.length, *props);
         const float len = std::hypot(n.x, n.z);
         if (len > 1e-4f) {
             bumped = true;
@@ -186,12 +206,26 @@ bool HorseHerds::move(Horse& h, float dt, const Island& island, const PropGrid* 
             if (into > 0.0f) h.speed *= 1.0f - std::min(into * 12.0f * dt, 1.0f);
         }
     }
-    if (walkable(island, nx, nz, wade)) {
+    // Un pas qui ramène vers la rive est toujours permis : laissé, ou venu à
+    // la nage, là où il n'a plus pied, il en sort.
+    const float depth = island.coastDistance(h.x, h.z);
+    const auto free = [&](float x, float z) { return walkable(island, x, z, wade) || (depth > wade && island.coastDistance(x, z) < depth); };
+    if (free(nx, nz)) {
         h.stride += std::hypot(nx - h.x, nz - h.z);
         h.x = nx;
         h.z = nz;
     } else {
-        // Bord de l'eau, pente : il ralentit et se détourne.
+        // Bord de l'eau, d'un pont, pente : il glisse le long, en tournant
+        // vers le côté libre ; sans issue, il ralentit et se détourne.
+        for (const float turn : {0.3f, -0.3f, 0.6f, -0.6f, 0.9f, -0.9f}) {
+            const float sx = h.x + std::sin(h.heading + turn) * h.speed * dt, sz = h.z + std::cos(h.heading + turn) * h.speed * dt;
+            if (!free(sx, sz)) continue;
+            h.stride += h.speed * dt;
+            h.x = sx;
+            h.z = sz;
+            h.heading += turn * std::min(4.0f * dt, 1.0f);
+            return bumped;
+        }
         h.speed *= 0.4f;
         h.heading += 1.2f * dt * (static_cast<float>(h.seed & 1U) * 2.0f - 1.0f) * 3.0f;
     }
@@ -265,14 +299,11 @@ void HorseHerds::update(float dt, const Island& island, const PropGrid* props, f
                 }
                 break;
             case Horse::Mode::Flee:
-                want = h.timer > 0.0f ? s.gallopSpeed * 0.85f : 0.0f;
-                if (h.timer <= 0.0f) {
-                    h.mode = Horse::Mode::Rest;
-                    h.timer = 5.0f;
-                }
+                want = s.gallopSpeed * 0.85f;
                 break;
             case Horse::Mode::Come:
                 want = d > 25.0f ? s.gallopSpeed * 0.8f : (d > 6.0f ? s.trotSpeed : s.walkSpeed);
+                if (island.coastDistance(h.x, h.z) > 2.0f && !island.bridgeAt(h.x, h.z, nullptr)) want = std::min(want, 0.6f * s.trotSpeed);   // il nage
                 break;
             default:
                 break;
@@ -283,8 +314,10 @@ void HorseHerds::update(float dt, const Island& island, const PropGrid* props, f
         }
         h.speed += (want - h.speed) * smoothFactor(want > h.speed ? 1.5f : 2.5f, dt);
         // Buté sur un rocher, un tronc, une maison : il se détourne pour le
-        // contourner (toujours du même côté, selon le cheval).
-        if (h.speed > 0.02f && move(h, dt, island, props, 0.5f)) {
+        // contourner (toujours du même côté, selon le cheval). Appelé, il
+        // traverse l'eau à la nage ; apprivoisé, il va où il porte son cavalier.
+        const float wade = h.mode == Horse::Mode::Come ? 1.0e6f : (h.tamed ? kWade : 0.5f);
+        if (h.speed > 0.02f && move(h, dt, island, props, wade)) {
             h.heading += 2.5f * dt * (static_cast<float>(h.seed & 2U) - 1.0f);
         }
     }
@@ -306,7 +339,7 @@ void HorseHerds::ride(int index, const MoveIntent& intent, float dt, const Islan
         if (std::fabs(error) > 2.0f) want *= 0.3f;   // demi-tour : il ralentit
     }
     h.speed += (want - h.speed) * smoothFactor(want > h.speed ? 1.4f : 2.8f, dt);
-    move(h, dt, island, props, std::min(wadeDistance, 4.0f));
+    move(h, dt, island, props, std::min(wadeDistance, kWade));
 }
 
 void HorseHerds::call(int index, float px, float pz, const Island& island) {

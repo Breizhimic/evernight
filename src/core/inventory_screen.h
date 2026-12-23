@@ -21,11 +21,13 @@ namespace core {
 // Souris : survol, clic pour choisir, double-clic ou clic droit pour porter
 // ou retirer, glisser-déposer entre le sac et les cases ; glisser sur le
 // personnage le fait tourner. Clavier : flèches (ou touches de
-// déplacement) d'une case à l'autre, Entrée pour porter ou retirer, Tab
-// pour l'onglet suivant, Échap ou la touche d'inventaire pour fermer.
+// déplacement) d'une case à l'autre, Entrée pour porter ou retirer, Suppr
+// (ou glisser hors du cadre) pour jeter, Tab pour l'onglet suivant, Échap ou la touche d'inventaire pour fermer.
 class InventoryScreen {
 public:
-    enum class Command { None, Close, Changed };
+    // Read : un livre à lire (readItem), l'écran se ferme. Drop : une pile
+    // jetée (dropped), déjà retirée de l'inventaire.
+    enum class Command { None, Close, Changed, Read, Drop };
 
     // Police DejaVu Sans Mono ; icônes des objets : <iconDir>/<id>.png (à
     // défaut, le dessin en symboles d'items.ini).
@@ -36,9 +38,12 @@ public:
     void open();
     void setAudio(Audio* audio) { audio_ = audio; }   // sons : porter, retirer, refus
     void close() { open_ = false; }
+    int readItem() const { return read_; }
+    const ItemStack& dropped() const { return dropped_; }
 
     Command update(Inventory& inventory, const ItemCatalog& catalog, const Controls& controls, float dt);
-    void draw(const Inventory& inventory, const ItemCatalog& catalog, const Vitals& vitals) const;
+    void draw(const Inventory& inventory, const ItemCatalog& catalog, const Vitals& vitals,
+              const std::string& bell) const;   // bell : cloche à main (coût, portée) ; vide : il ne l'a pas
     // Icône d'un objet dans r (image en pixel art, à défaut le dessin en
     // symboles) ; sert aussi aux raccourcis de l'interface de jeu.
     void drawIcon(int item, const ItemCatalog& catalog, Rectangle r, Color tint) const;
@@ -67,6 +72,7 @@ private:
     const ItemStack* stackAt(const Inventory& inventory, const ItemCatalog& catalog, Kind kind, int index) const;
     bool activate(Inventory& inventory, const ItemCatalog& catalog, Kind kind, int index);
     bool drop(Inventory& inventory, const ItemCatalog& catalog, const Hit* target);
+    bool throwAway(Inventory& inventory, const ItemCatalog& catalog, Kind kind, int index);   // toute la pile ; pas un objet de quête
 
     void text(const std::string& s, Vector2 at, float size, Color color) const;
     float measure(const std::string& s, float size) const;
@@ -101,6 +107,8 @@ private:
     float idleTime_ = 0.0f;       // s sans le tourner à la main (il tourne seul)
     std::string note_;
     float noteTime_ = 0.0f;
+    ItemStack dropped_;           // pile jetée : Command::Drop
+    int read_ = -1;               // livre choisi (id d'objet) : Command::Read
 };
 
 }  // namespace core

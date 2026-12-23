@@ -15,14 +15,18 @@ struct GroupFiles {
 // Même ordre que Sfx.
 constexpr GroupFiles kGroups[static_cast<size_t>(Sfx::Count)] = {
     {"steps", "grass"},       {"steps", "dirt"},          {"steps", "stone"},   {"steps", "snow"},      {"steps", "wood"},
-    {"steps", "water"},       {"combat", "swing"},        {"combat", "hit_bone"}, {"combat", "hit_flesh"}, {"combat", "armor"},
-    {"combat", "hurt"},       {"combat", "death"},        {"skeleton", "rattle"}, {"skeleton", "collapse"}, {"wolf", "growl"},
+    {"steps", "water"},       {"combat", "swing"},        {"combat", "hit_bone"}, {"combat", "hit_flesh"}, {"combat", "punch"},
+    {"combat", "armor"},      {"combat", "block"},        {"combat", "parry"},  {"combat", "burst"},    {"voice", "hero_hurt"},
+    {"voice", "hero_pain"},   {"voice", "hero_effort"},   {"voice", "hero_death"}, {"voice", "cultist_hurt"},
+    {"voice", "cultist_shout"}, {"voice", "cultist_death"}, {"skeleton", "rattle"}, {"skeleton", "collapse"}, {"wolf", "growl"},
     {"wolf", "bite"},         {"wolf", "hurt"},           {"wolf", "howl"},     {"wolf", "die"},        {"spider", "hiss"},
     {"spider", "hurt"},       {"spider", "leap"},         {"spider", "bite"},   {"spider", "die"},
+    {"beast", "grunt"},       {"beast", "squeal"},        {"beast", "roar"},    {"beast", "groan"},     {"beast", "snarl"},
+    {"beast", "cry"},         {"farm", "moo"},            {"farm", "bleat"},
     {"items", "chest_lock"},  {"items", "chest_open"},    {"items", "coins"},   {"items", "pickup"},    {"items", "herb"},
     {"items", "drink"},       {"items", "eat"},           {"items", "equip_weapon"}, {"items", "equip_armor"},
     {"ui", "move"},           {"ui", "select"},           {"ui", "back"},       {"ui", "open"},         {"ui", "close"},
-    {"ui", "error"},
+    {"ui", "error"},          {"scene", "bell"},        {"scene", "whistle"},
 };
 // Morceaux : titre, exploration 1 à 3, ville, combat.
 constexpr const char* kTrackFiles[6] = {"title", "explore_1", "explore_2", "explore_3", "town", "combat"};
@@ -111,11 +115,12 @@ void Audio::unload() {
     device_ = false;
 }
 
-void Audio::setVolumes(float master, float music, float effects, float ambience) {
+void Audio::setVolumes(float master, float music, float effects, float ambience, float creatures) {
     master_ = std::clamp(master, 0.0f, 1.0f);
     music_ = std::clamp(music, 0.0f, 1.0f);
     effects_ = std::clamp(effects, 0.0f, 1.0f);
     ambience_ = std::clamp(ambience, 0.0f, 1.0f);
+    creatures_ = std::clamp(creatures, 0.0f, 1.0f);
 }
 
 unsigned int Audio::nextRandom() {
@@ -148,7 +153,8 @@ void Audio::play(Sfx sfx, float volume, float pan, float pitch) {
         }
     }
     Sound& s = *free;
-    SetSoundVolume(s, std::clamp(volume, 0.0f, 1.0f) * effects_ * master_);
+    const bool creature = sfx >= Sfx::CultistHurt && sfx <= Sfx::SheepBleat;   // groupes des créatures (ordre de Sfx)
+    SetSoundVolume(s, std::clamp(volume, 0.0f, 1.0f) * (creature ? creatures_ : effects_) * master_);
     SetSoundPan(s, std::clamp(pan, -1.0f, 1.0f));   // raylib 6 : -1 gauche, 0 milieu, 1 droite
     SetSoundPitch(s, pitch * vary);
     PlaySound(s);
@@ -165,8 +171,6 @@ void Audio::setAmbience(Ambience ambience, float level) { target_[static_cast<si
 
 void Audio::setAmbiencePitch(Ambience ambience, float pitch) { pitch_[static_cast<size_t>(ambience)] = std::clamp(pitch, 0.5f, 2.0f); }
 
-const char* Audio::trackName() const { return current_ >= 0 ? kTrackFiles[current_] : "silence"; }
-
 void Audio::startTrack(int track) {
     // Le morceau voulu monte, les autres descendent (fondu croisé).
     current_ = track;
@@ -176,7 +180,10 @@ void Audio::startTrack(int track) {
     if (device_ && tr.loaded && !tr.playing) {
         // Exploration : on repart du début ; titre, ville, combat : on reprend où on en était.
         const bool explore = track >= kExploreFirst && track < kExploreFirst + kExploreCount;
-        if (explore && tr.paused) SeekMusicStream(tr.stream, 0.0f);
+        if (explore && tr.paused) {   // arrêtée, pas en pause : raylib la croirait finie si elle l'était pendant son fondu
+            StopMusicStream(tr.stream);
+            tr.paused = false;
+        }
         if (tr.paused) ResumeMusicStream(tr.stream);
         else PlayMusicStream(tr.stream);
         tr.playing = true;

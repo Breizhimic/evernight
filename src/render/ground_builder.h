@@ -42,6 +42,7 @@ struct GroundContext {
     std::vector<std::vector<int>> leafGlyphs, trunkGlyphs;
     std::vector<int> lineGlyphs;
     std::vector<int> pathGlyphs;                             // terre battue des sentiers
+    std::vector<int> pavingGlyphs;                           // pavés (rues des capitales)
     std::vector<int> snowGlyphs;                             // neige (glaciers)
     std::vector<int> bridgeGlyphs;                           // ponts : fond du tablier, planches
     std::vector<int> houseGlyphs;                            // maisons (houseSymbols(), dans l'ordre)
@@ -50,6 +51,7 @@ struct GroundContext {
     // (même ordre que materials.decor).
     std::vector<std::vector<int>> decorGlyphs, decorAccents;
     float viewHeightScale = 0.766f;   // vue 2D : hauteur -> écran (View2D::heightScale)
+    bool textLeaves = true;           // vue 2D : feuillages convertis en texte (tree_fill.fs) ; 3D : tout en glyphes
 };
 
 // Numéros de case d'atlas des symboles (symboles absents ignorés).
@@ -58,8 +60,8 @@ std::vector<int> glyphIndices(const std::string& symbols, const GlyphAtlas& atla
 const char* houseSymbols();
 
 // Sol (sable, herbe) du carré [x0, x0+size) x [z0, z0+size), au niveau de
-// détail `lod` (0 = complet, 1 = 4 fois moins de glyphes, 2 = 16 fois moins
-// et pas de brins). La grille est alignée sur le monde : deux zones voisines
+// détail `lod` (0 = complet, 1 = 4 fois moins de glyphes et pas de brins, 2 =
+// 16 fois moins). La grille est alignée sur le monde : deux zones voisines
 // se raccordent sans couture.
 GroundGlyphs buildGroundChunk(const GroundContext& ctx, float x0, float z0, float size, int lod);
 

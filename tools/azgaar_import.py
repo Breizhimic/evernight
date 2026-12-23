@@ -21,6 +21,8 @@ Dépendances : numpy, Pillow.
 
 Usage :
   python tools/azgaar_import.py "map/Tivia Full 2026-11-27-16-32.json" assets/maps/tivia
+puis, pour le royaume et la foi de chaque lieu (codex, rumeurs) :
+  python tools/place_realms.py "map/Tivia Full 2026-11-27-16-32.json" assets/maps/tivia
 
 FORMAT de terrain.bin (petit-boutiste) :
   char[4]  "GMAP"
@@ -198,7 +200,8 @@ def main():
     ids = np.array(ids_img, dtype=np.int64) - 1
     missing = ids < 0
     if missing.any():
-        # Cases non couvertes (bord de carte) : cellule de la case voisine.
+        # Cases non couvertes (pleine mer, absente de l'export) : cellule 0,
+        # de l'océan sur Tivia.
         ids[missing] = 0
     print("  polygones peints (%.1f s)" % (time.time() - start))
 
@@ -248,7 +251,6 @@ def main():
     land = water == 0
     height = np.where(land, np.maximum(height, LAND_HEIGHT + 0.05), np.minimum(height, LAND_HEIGHT - 0.05))
     height = np.clip(height, 0.0, 100.0)
-    height_u16 = np.round(height * HEIGHT_FACTOR).astype(np.uint16)
 
     # 4. Biomes : celui de la cellule (le moteur adoucit les frontières).
     biome = cell_biome[ids]

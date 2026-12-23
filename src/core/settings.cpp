@@ -31,6 +31,7 @@ bool Settings::load(const std::string& path) {
     musicVolume = volume("music", musicVolume);
     effectsVolume = volume("effects", effectsVolume);
     ambienceVolume = volume("ambience", ambienceVolume);
+    creaturesVolume = volume("creatures", creaturesVolume);
     controls.read(ini);
     return true;
 }
@@ -58,11 +59,12 @@ bool Settings::save(const std::string& path) const {
     out << "minimap = " << (showMinimap ? "oui" : "non") << "\n";
     out << "debug_info = " << (showDebug ? "oui" : "non") << "\n\n";
     out << "[sound]\n";
-    out << "# volumes en pour cent (0 à 100) : général, puis musique, effets, ambiance\n";
+    out << "# volumes en pour cent (0 à 100) : général, puis musique, effets, ambiance, créatures\n";
     out << "master = " << masterVolume << "\n";
     out << "music = " << musicVolume << "\n";
     out << "effects = " << effectsVolume << "\n";
-    out << "ambience = " << ambienceVolume << "\n\n";
+    out << "ambience = " << ambienceVolume << "\n";
+    out << "creatures = " << creaturesVolume << "\n\n";
     out << controls.write();
     return static_cast<bool>(out);
 }

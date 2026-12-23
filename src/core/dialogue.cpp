@@ -18,11 +18,14 @@ bool Dialogue::load(const std::string& path) {
     }
     rumorChance = ini.number("rumors", "chance", rumorChance);
     rumorRange = ini.number("rumors", "range", rumorRange);
-    campSkeleton = ini.text("rumors", "camp_skeleton", "");
-    campWolf = ini.text("rumors", "camp_wolf", "");
-    campSpider = ini.text("rumors", "camp_spider", "");
+    for (size_t g = 0; g < camps.size(); ++g) camps[g] = ini.text("rumors", std::string("camp_") + world::kCampNames[g], "");
     chest = ini.text("rumors", "chest", "");
     town = ini.text("rumors", "town", "");
+    drillOffer = ini.text("training", "offer", "");
+    drillEnd = ini.text("training", "end", "");
+    drillGift = ini.text("training", "gift", "");
+    static const char* const kDrills[5] = {"strike", "block", "dodge", "heal", "finish"};
+    for (size_t d = 0; d < drills.size(); ++d) drills[d] = ini.text("training", kDrills[d], "");
     return true;
 }
 

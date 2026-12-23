@@ -11,5 +11,6 @@ est faite ici par courtoisie.
   téléchargée le 29/11/2026.
 
 Une icône du pack par objet (`<id>.png`, 34 x 34 px, id de `items.ini`) ; la
-cape, les gants et l'anneau sont teintés par le script (rouge, brun, cuivre).
+cape, les gants, l'anneau et les peaux d'ours et de panthère (l'icône de la
+peau de loup) sont teintés par le script.
 Le tableau des correspondances est en tête du script.

@@ -5,7 +5,7 @@
 // chaque case choisit un symbole et une couleur d'après l'image.
 
 uniform sampler2D atlas;          // SDF des glyphes
-uniform sampler2D sceneColor;     // rendu caché : rgb = couleur, a = présence
+uniform sampler2D sceneColor;     // rendu caché : rgb = couleur, a = présence (< 1 : vu à travers l'eau)
 uniform sampler2D sceneDepth;     // profondeur du rendu caché
 uniform vec2 screenSize;          // pixels
 uniform vec2 anchor;              // origine de la grille (pixels, origine en bas à gauche)
@@ -21,7 +21,6 @@ uniform float edgeGlyphs[4];      // | - / \ .
 uniform float edgeThreshold;
 uniform float exposure;
 uniform float forcedDepth;        // >= 0 : profondeur imposée (sprite de la vue 2D)
-uniform float clipBelow;          // >= 0 : rien sous cette ligne (pixels, bas = 0) : sous l'eau
 uniform float backgroundScale;    // fond de la silhouette = couleur x ceci
 
 out vec4 finalColor;
@@ -38,7 +37,6 @@ float lumAt(vec2 px) {
 }
 
 void main() {
-    if (clipBelow >= 0.0 && gl_FragCoord.y < clipBelow) discard;
     vec2 cellCoord = (gl_FragCoord.xy - anchor) / cellPx;
     vec2 cellId = floor(cellCoord);
     vec2 local = cellCoord - cellId;
@@ -49,18 +47,21 @@ void main() {
     vec2 o = cellPx * 0.3;
     vec2 points[5] = vec2[](center, center + vec2(-o.x, -o.y), center + vec2(o.x, -o.y),
                             center + vec2(-o.x, o.y), center + o);
-    float coverage = 0.0;
+    float coverage = 0.0, hits = 0.0;
     vec3 color = vec3(0.0);
     float depth = 1.0;
     for (int i = 0; i < 5; i++) {
         vec4 c = tap(points[i]);
         coverage += c.a;
         color += c.rgb * c.a;
-        if (c.a > 0.0) depth = min(depth, texture(sceneDepth, points[i] / screenSize).r);
+        if (c.a > 0.0) {
+            hits += 1.0;
+            depth = min(depth, texture(sceneDepth, points[i] / screenSize).r);
+        }
     }
-    if (coverage < 1.5) discard;          // moins de 2 points sur 5 : case vide
+    if (hits < 1.5) discard;          // moins de 2 points sur 5 : case vide
     color /= coverage;
-    coverage /= 5.0;
+    float presence = coverage / hits;   // 1, sauf sous l'eau
 
     // 2. Contours : filtre de Sobel sur les cases voisines. gx et gy disent
     //    de combien la luminosité change de gauche à droite et de bas en haut.
@@ -79,7 +80,8 @@ void main() {
     // Silhouette exacte (pixel par pixel) : là où le personnage est présent,
     // un fond sombre de sa couleur passe sous les symboles. Le décor ne se
     // voit plus entre les caractères et la silhouette reste lisible.
-    bool inside = tap(gl_FragCoord.xy).a > 0.5;
+    float here = tap(gl_FragCoord.xy).a;
+    bool inside = here > (softEdges > 0.5 ? 0.02 : 0.5);
 
     float glyph;
     if (strength > edgeThreshold) {
@@ -115,13 +117,13 @@ void main() {
 
     gl_FragDepth = forcedDepth >= 0.0 ? forcedDepth : depth;
     if (inside) {
-        // Dans la silhouette : pixel opaque, symbole mélangé au fond sombre.
-        finalColor = vec4(mix(background, glyphColor, ink), 1.0);
+        // Dans la silhouette : pixel opaque (sauf sous l'eau), symbole mélangé au fond sombre.
+        finalColor = vec4(mix(background, glyphColor, ink), here);
     } else {
         // Hors silhouette (bord de case) : seul le symbole est dessiné.
         if (softEdges > 0.5) {
             if (ink <= 0.0) discard;
-            finalColor = vec4(glyphColor, ink);
+            finalColor = vec4(glyphColor, ink * presence);
         } else {
             if (ink < 0.5) discard;
             finalColor = vec4(glyphColor, 1.0);

@@ -14,6 +14,8 @@ struct MoveIntent {
     float z = 0.0f;
     bool run = false;
     bool jump = false;   // appui sur saut pendant cette image
+    bool look = false;   // regarder vers lookAt au lieu de la direction de marche (bouclier levé)
+    float lookAt = 0.0f; // rad, 0 = vers +Z
 };
 
 // Ce qui s'est passé pendant la dernière mise à jour (pour les effets).
@@ -29,11 +31,12 @@ class Player {
 public:
     static constexpr float kWalkSpeed = 2.2f;   // m/s
     static constexpr float kRunSpeed = 5.0f;    // m/s
-    static constexpr float kRadius = 0.3f;      // m, pour rester hors de l'eau
+    static constexpr float kRadius = 0.3f;      // m, emprise au sol
     static constexpr float kJumpSpeed = 4.0f;   // m/s au décollage (~0,8 m de haut)
     static constexpr float kGravity = 10.0f;    // m/s²
     static constexpr float kSwimSpeed = 1.4f;       // m/s, brasse tranquille
     static constexpr float kSwimFastSpeed = 2.3f;   // m/s, crawl (touche de course)
+    static constexpr float kDashTime = 0.5f;        // s : une esquive (~3 m)
 
     void spawn(float x, float z);
     // Porté par autre chose (assis dans une barque) : position, hauteur des
@@ -46,6 +49,10 @@ public:
     }
     // Tourné vers un ennemi en frappant (rad, 0 = vers +Z).
     void face(float angle) { facing_ = angle; }
+    // Esquive : tourné dans une direction du sol, élan bref vers elle (plus de contrôle pendant kDashTime).
+    void dash(float dx, float dz);
+    bool dashing() const { return dashTime_ < kDashTime; }
+    float dashProgress() const { return dashing() ? dashTime_ / kDashTime : 1.0f; }   // 0..1 ; 1 : pas d'esquive
     void update(const MoveIntent& intent, float dt, const Island& island, const PropGrid& props);
 
     float x() const { return x_; }
@@ -54,8 +61,7 @@ public:
     float velocityZ() const { return vz_; }
     float speed() const;
     float facing() const { return facing_; }   // angle (rad) autour de la verticale ; 0 = vers +Z
-    float y() const { return y_; }             // hauteur des pieds (m) ; négative dans l'eau
-    float velocityY() const { return vy_; }
+    float y() const { return y_; }             // hauteur des pieds (m) ; 0 = niveau de la mer
     bool airborne() const { return airborne_; }
     float airTime() const { return airTime_; }          // s depuis le décollage
     float timeSinceLanding() const { return landTime_; }   // s depuis le dernier atterrissage
@@ -82,6 +88,7 @@ private:
     float x_ = 0.0f, z_ = 0.0f;
     float vx_ = 0.0f, vz_ = 0.0f;
     float facing_ = 0.0f;
+    float dashTime_ = kDashTime, dashDirection_ = 0.0f;   // esquive en cours : s depuis le départ
     float y_ = 0.0f, vy_ = 0.0f;
     bool airborne_ = false;
     bool swimming_ = false;

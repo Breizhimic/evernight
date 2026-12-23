@@ -291,7 +291,9 @@ PropGeometry buildPropGeometry(const std::vector<world::Prop>& props, const std:
                 }
                 break;
             case world::PropKind::Building: addHouse(g, p); break;   // style « blocs de texte »
-            case world::PropKind::Lamp:   // lampadaires : glyphes (ground_builder)
+            case world::PropKind::Lamp:   // lampadaires, enceintes : glyphes (ground_builder)
+            case world::PropKind::Wall:
+            case world::PropKind::Grave:
             case world::PropKind::Tree:   // arbres, bois mort : glyphes (ground_builder)
             case world::PropKind::Stump:
             case world::PropKind::Log: break;

@@ -7,7 +7,7 @@ namespace render {
 
 namespace {
 constexpr float kMinDistance = 3.0f;
-constexpr float kMaxDistance = 120.0f;
+constexpr float kMaxDistance = 80.0f;   // plus loin, le sol des bords de l'écran n'est plus chargé (GroundChunks, 110 m)
 }  // namespace
 
 void CameraRig::update(float dt, float wheel, Vector2 move) {

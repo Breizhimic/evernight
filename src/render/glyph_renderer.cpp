@@ -43,6 +43,7 @@ bool GlyphRenderer::load(const std::string& vertexPath, const std::string& fragm
     locWindDir_ = GetShaderLocation(shader_, "windDir");
     locWindStrength_ = GetShaderLocation(shader_, "windStrength");
     locPushers_ = GetShaderLocation(shader_, "pushers");
+    locPushBox_ = GetShaderLocation(shader_, "pushBox");
     locBladeFade_ = GetShaderLocation(shader_, "bladeFade");
     locWindOffset_ = GetShaderLocation(shader_, "windOffset");
     locShadowMap_ = GetShaderLocation(shader_, "shadowMap");
@@ -85,6 +86,15 @@ void GlyphRenderer::draw(const GlyphBatch& batch, const GlyphAtlas& atlas, float
     rlSetUniform(locWindDir_, &wind, RL_SHADER_UNIFORM_VEC2, 1);
     rlSetUniform(locWindStrength_, &windStrength, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locPushers_, pushers.data(), RL_SHADER_UNIFORM_VEC4, kMaxPushers);
+    // Boîte des pousseurs actifs (+ un segment) : les brins hors de la boîte
+    // ne parcourent pas le chemin.
+    Vector4 pushBox{1e9f, 1e9f, -1e9f, -1e9f};
+    for (const Vector4& p : pushers) {
+        if (p.w <= 0.0f) continue;
+        const float r = p.z + 1.5f;   // + un segment (1,2 m au plus)
+        pushBox = Vector4{std::min(pushBox.x, p.x - r), std::min(pushBox.y, p.y - r), std::max(pushBox.z, p.x + r), std::max(pushBox.w, p.y + r)};
+    }
+    rlSetUniform(locPushBox_, &pushBox, RL_SHADER_UNIFORM_VEC4, 1);
     rlSetUniform(locBladeFade_, &bladeFade, RL_SHADER_UNIFORM_VEC2, 1);
     rlSetUniform(locWindOffset_, &windOffset, RL_SHADER_UNIFORM_VEC2, 1);
     rlSetUniformMatrix(locMvp_, mvp);

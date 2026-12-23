@@ -41,10 +41,23 @@ AsciiPass::~AsciiPass() { unload(); }
 
 void AsciiPass::setRamp(const std::string& ramp, const GlyphAtlas& atlas) {
     ramp_ = atlasIndices(ramp.empty() ? kRamp : ramp.c_str(), atlas, true);
+    needles_ = 0;
 }
 
-bool AsciiPass::load(const std::string& vertexPath, const std::string& fragmentPath, const GlyphAtlas& atlas,
-                     const std::string& ramp) {
+void AsciiPass::setLeafRamps(const std::string& leaves, const std::string& needles, const GlyphAtlas& atlas) {
+    setRamp(leaves, atlas);
+    std::string all = needles;
+    all.erase(std::remove(all.begin(), all.end(), ' '), all.end());
+    const std::vector<float> sides = atlasIndices(all.c_str(), atlas, true);
+    if (sides.empty() || sides.size() % 3 != 0 || ramp_.size() + sides.size() > 32) {   // 32 : ramp[] des shaders
+        TraceLog(LOG_WARNING, "ASCII: needle symbols ignored (three words of the same length, 32 symbols with the leaves)");
+        return;
+    }
+    ramp_.insert(ramp_.end(), sides.begin(), sides.end());
+    needles_ = static_cast<int>(sides.size() / 3);
+}
+
+bool AsciiPass::load(const std::string& vertexPath, const std::string& fragmentPath, const GlyphAtlas& atlas) {
     unload();
     shader_ = LoadShader(vertexPath.c_str(), fragmentPath.c_str());
     if (!IsShaderValid(shader_) || shader_.id == rlGetShaderIdDefault()) {
@@ -65,15 +78,15 @@ bool AsciiPass::load(const std::string& vertexPath, const std::string& fragmentP
     locSoft_ = GetShaderLocation(shader_, "softEdges");
     locRamp_ = GetShaderLocation(shader_, "ramp");
     locRampCount_ = GetShaderLocation(shader_, "rampCount");
+    locNeedles_ = GetShaderLocation(shader_, "needles");
     locEdgeGlyphs_ = GetShaderLocation(shader_, "edgeGlyphs");
     locEdgeThreshold_ = GetShaderLocation(shader_, "edgeThreshold");
     locExposure_ = GetShaderLocation(shader_, "exposure");
     locForcedDepth_ = GetShaderLocation(shader_, "forcedDepth");
-    locClipBelow_ = GetShaderLocation(shader_, "clipBelow");
     locBackgroundScale_ = GetShaderLocation(shader_, "backgroundScale");
     locBold_ = GetShaderLocation(shader_, "bold");
 
-    setRamp(ramp, atlas);
+    setRamp({}, atlas);
     const std::vector<float> edges = atlasIndices(kEdges, atlas, false);
     for (size_t i = 0; i < 4 && i < edges.size(); ++i) edgeGlyphs_[i] = edges[i];
 
@@ -125,9 +138,10 @@ void AsciiPass::begin(int width, int height) {
         SetTextureFilter(target_.texture, TEXTURE_FILTER_POINT);
     }
     BeginTextureMode(target_);
-    // Zone utile seulement (effacement compris) : la conversion ne lit
-    // jamais en dehors, ce qui reste d'une image précédente n'y gêne pas.
-    if (region.width > 0.0f) beginRegion();
+    // Zone utile seulement (effacement compris), et deux cases autour : une
+    // case coupée par le bord y lit encore (ce qui reste plus loin d'une
+    // image précédente ne gêne pas).
+    if (region.width > 0.0f) beginRegion(2.0f * std::max(cellPixels.x, cellPixels.y) * static_cast<float>(height) / 720.0f);
     ClearBackground(BLANK);   // alpha 0 = « rien ici »
 }
 
@@ -139,13 +153,13 @@ void AsciiPass::end() {
     EndTextureMode();
 }
 
-void AsciiPass::beginRegion() const {
+void AsciiPass::beginRegion(float margin) const {
     // Arrondi vers l'extérieur, dans l'image.
     const float w = static_cast<float>(target_.texture.width), h = static_cast<float>(target_.texture.height);
-    const int x0 = static_cast<int>(std::floor(std::clamp(region.x, 0.0f, w)));
-    const int y0 = static_cast<int>(std::floor(std::clamp(region.y, 0.0f, h)));
-    const int x1 = static_cast<int>(std::ceil(std::clamp(region.x + region.width, 0.0f, w)));
-    const int y1 = static_cast<int>(std::ceil(std::clamp(region.y + region.height, 0.0f, h)));
+    const int x0 = static_cast<int>(std::floor(std::clamp(region.x - margin, 0.0f, w)));
+    const int y0 = static_cast<int>(std::floor(std::clamp(region.y - margin, 0.0f, h)));
+    const int x1 = static_cast<int>(std::ceil(std::clamp(region.x + region.width + margin, 0.0f, w)));
+    const int y1 = static_cast<int>(std::ceil(std::clamp(region.y + region.height + margin, 0.0f, h)));
     // rlScissor compte depuis le bas de l'image (même taille que l'écran).
     rlEnableScissorTest();
     rlScissor(x0, static_cast<int>(h) - y1, std::max(x1 - x0, 0), std::max(y1 - y0, 0));
@@ -171,7 +185,8 @@ void AsciiPass::drawCells(const GlyphAtlas& atlas, Vector2 anchor, Vector2 cellP
     const float atlasSize = static_cast<float>(GlyphAtlas::kTextureSize);
     const float sdfPerTexel = GlyphAtlas::kSdfScale / 255.0f;
     const float soft = softEdges ? 1.0f : 0.0f;
-    const float rampCount = static_cast<float>(ramp_.size());
+    const float needles = static_cast<float>(needles_);
+    const float rampCount = static_cast<float>(ramp_.size()) - 3.0f * needles;
     const int atlasUnit = 0, colorUnit = 1, depthUnit = 2;
 
     rlEnableShader(shader_.id);
@@ -185,13 +200,11 @@ void AsciiPass::drawCells(const GlyphAtlas& atlas, Vector2 anchor, Vector2 cellP
     rlSetUniform(locSoft_, &soft, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locRamp_, ramp_.data(), RL_SHADER_UNIFORM_FLOAT, static_cast<int>(ramp_.size()));
     rlSetUniform(locRampCount_, &rampCount, RL_SHADER_UNIFORM_FLOAT, 1);
+    rlSetUniform(locNeedles_, &needles, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locEdgeGlyphs_, edgeGlyphs_, RL_SHADER_UNIFORM_FLOAT, 4);
     rlSetUniform(locEdgeThreshold_, &edgeThreshold, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locExposure_, &exposure, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locForcedDepth_, &forcedDepth, RL_SHADER_UNIFORM_FLOAT, 1);
-    // gl_FragCoord compte depuis le bas de l'image.
-    const float clipGl = clipBelowY >= 0.0f ? height - clipBelowY : -1.0f;
-    rlSetUniform(locClipBelow_, &clipGl, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locBackgroundScale_, &backgroundScale, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locBold_, &bold, RL_SHADER_UNIFORM_FLOAT, 1);
 

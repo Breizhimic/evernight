@@ -7,14 +7,14 @@
 in vec3 worldPos;
 in float bankDist;              // rivière : m jusqu'à la berge (< 0 sous la berge)
 in vec2 flowVel;                // rivière : courant (m/s, vers l'aval)
+in float bankRough;             // rivière : m dont la berge avance ou recule
 uniform float riverMode;        // 1 = rubans des rivières (pas de masque)
 float surfaceY;                 // hauteur de la surface au point dessiné (m)
 
 uniform sampler2D atlas;        // SDF des glyphes
 uniform sampler2D waterMask;    // distance lisse à la côte (m) : > 0 dans l'eau, < 0 sur la terre
 uniform sampler2D waterBody;    // étendue d'eau la plus proche (x 255), lue sans filtrage
-uniform float waterLevel;       // m : niveau de l'étendue d'eau dessinée (mer 0, lac...) ; = hauteur du plan
-uniform float bodyId;           // son numéro (0 = mer)
+uniform float bodyId;           // numéro de l'étendue d'eau dessinée (0 = mer)
 uniform float atlasColumns;
 uniform float atlasSize;
 uniform float sdfPerTexel;
@@ -28,6 +28,7 @@ uniform vec2 cellSize;          // taille d'une case de niveau 0 (m)
 uniform float pixelsPerMeter;   // pixels occupés par 1 m vu à 1 m de distance
 uniform float cellPixels;       // taille voulue d'une case à l'écran (px)
 uniform float rainSplash;       // gouttes de pluie sur l'eau (0 = pas de pluie)
+uniform float moonLight;        // clarté de la lune, sans les éclairs
 uniform vec2 cellInAtlas;       // part de la case d'atlas occupée par un caractère
 uniform float ramp[16];         // cases d'atlas, du moins au plus encré (-1 = vide)
 uniform float rampCount;
@@ -57,20 +58,22 @@ uniform float ringWidth;           // m : largeur du paquet de crêtes derrière
 uniform float ringBrightness;      // éclaircissement des crêtes / assombrissement des creux
 uniform float ringGlyphs[2];       // symboles réservés aux crêtes : faible, forte (-1 = rampe)
 
+// Sillage (barque, nageur) : chemin des dernières positions, du point 0 (qui
+// suit) au plus ancien ; xy = (x, z), z = instant de passage (s), w = vitesse
+// (m/s, 0 = pas de sillage).
+uniform vec4 wake[16];
+uniform vec4 wakeBox;              // xmin, zmin, xmax, zmax : hors de la boîte, rien à chercher
+uniform float wakeLife;            // s
+uniform float wakeWidth;           // m : demi-largeur au départ
+
 // Lune (moonDir), feux (lightPos...), brouillard, caméra (viewPos).
+#include "noise.glsl"
 #include "lighting.glsl"
 
 out vec4 finalColor;
 
 const float PI = 3.14159265;
 const float EDGE = 0.5;
-
-// Hasard stable par case (0..1).
-float hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
-}
 
 // Bruit des côtes : copie exacte de world::Island::shoreWiggle (mêmes
 // hasards entiers que src/world/noise.h), pour que l'eau suive la même côte
@@ -126,17 +129,13 @@ float shoreWiggle(vec2 p) {
     return (sum / total - 0.5) * 2.0 * shoreNoise;
 }
 
-// Lune reflétée (vue 2D) : rayon du disque sur l'eau (m) et bruit lissé de
-// ses mers.
-const float MOON_RADIUS = 1.25;
-
-float moonNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x),
-               mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+// Berges irrégulières : copie exacte de world::RiverNetwork::bankNoise.
+float bankNoise(vec2 p) {
+    return 1.2 * valueNoiseInt(p * 0.45, uint(shoreSeed) + 311u) + 0.8 * valueNoiseInt(p * 1.1, uint(shoreSeed) + 421u) - 1.0;
 }
+
+// Lune reflétée (vue 2D) : rayon du disque sur l'eau (m).
+const float MOON_RADIUS = 1.25;
 
 // Pente de la surface (dh/dx, dh/dz) : somme de vagues sinusoïdales de
 // directions et de longueurs différentes. Pas de géométrie : seule la
@@ -177,9 +176,11 @@ float levelAt(vec2 p) {
     return clamp(log2(cellPixels / side), -4.0, 6.0);
 }
 
-// Ciel de nuit vu dans la direction r : dégradé, étoiles, lune et son halo.
+// Ciel de nuit vu dans la direction r : dégradé, étoiles, lune et son halo,
+// voilés par les nuages comme la lumière de la lune (0,37 : temps calme).
 vec3 sky(vec3 r) {
     float e = clamp(r.y, 0.0, 1.0);
+    float clear = clamp(moonLight / 0.37, 0.0, 1.0);
     vec3 c = mix(vec3(0.08, 0.10, 0.18), vec3(0.012, 0.016, 0.04), sqrt(e));
 
     // Étoiles : le ciel est projeté sur un plan et découpé en cellules ; une
@@ -188,12 +189,12 @@ vec3 sky(vec3 r) {
     vec2 starCell = floor(sp);
     float starHash = hash12(starCell);
     float star = step(0.984, starHash) * smoothstep(0.45, 0.1, length(fract(sp) - 0.5));
-    c += vec3(0.55, 0.6, 0.75) * star * (0.4 + 0.6 * fract(starHash * 91.0));
+    c += vec3(0.55, 0.6, 0.75) * star * (0.4 + 0.6 * fract(starHash * 91.0)) * clear;
 
     float m = max(dot(r, moonDir), 0.0);
     float disc = smoothstep(0.9945, 0.9962, m);              // ~5,5° de rayon
     float halo = pow(m, 60.0) * 0.5 + pow(m, 8.0) * 0.06;
-    return c + vec3(0.80, 0.86, 1.0) * (disc * 1.6 + halo);
+    return c + vec3(0.80, 0.86, 1.0) * (disc * 1.6 + halo) * clear;
 }
 
 void main() {
@@ -212,17 +213,20 @@ void main() {
     // carte (le filtrage bilinéaire refait la lecture du moteur) ; on y
     // ajoute le bruit des côtes, comme le moteur. L'eau dépasse de 30 cm
     // sous la plage : pas de fente entre les deux.
-    // Rivière (ruban) : la distance à la berge vient du ruban lui-même.
+    // Rivière (ruban) : la distance à la berge vient du ruban lui-même, plus
+    // son irrégularité.
     surfaceY = worldPos.y;
     float coast;
     if (riverMode > 0.5) {
-        coast = bankDist;
+        coast = bankDist + bankRough * bankNoise(worldPos.xz);
         // Dans la mer ou un lac (embouchure, rivière qui traverse un lac) :
-        // c'est leur plan qui dessine l'eau.
+        // leur plan dessine l'eau là où leur côte est plus loin que la berge.
+        // Ailleurs, le ruban le recouvre : l'écume de la côte barrerait
+        // l'embouchure d'un trait.
         vec2 seaUV = (worldPos.xz - maskRect.xy) / maskRect.zw;
         float sea = texture(waterMask, seaUV).r;
         if (abs(sea) <= 4.0 * shoreNoise + 2.0) sea += shoreWiggle(worldPos.xz);
-        if (sea > 0.3) discard;
+        if (sea > coast) discard;
     } else {
         vec2 maskUV = (worldPos.xz - maskRect.xy) / maskRect.zw;
         float smoothDistance = texture(waterMask, maskUV).r;
@@ -261,8 +265,19 @@ void main() {
     vec2 local = cellCoord - cellId;
     vec2 center = (cellId + 0.5) * cs;
 
-    // Rivière : les vagues descendent avec le courant.
-    vec2 slope = waveSlope(center - flowVel * time, time, cellLen) * waveStrength;
+    // Rivière : les vagues descendent avec le courant. Décalées depuis le
+    // début de la partie, elles se cisailleraient sans fin dans les virages :
+    // deux copies, décalées de 4 s au plus, se relaient (chacune s'efface
+    // quand elle repart de zéro ; la racine garde la hauteur des vagues).
+    vec2 slope;
+    if (riverMode > 0.5) {
+        float a = fract(time * 0.25), b = fract(time * 0.25 + 0.5), w = abs(2.0 * a - 1.0);
+        slope = mix(waveSlope(center - flowVel * 4.0 * a, time, cellLen), waveSlope(center - flowVel * 4.0 * b, time, cellLen), w) /
+                sqrt(w * w + (1.0 - w) * (1.0 - w));
+    } else {
+        slope = waveSlope(center, time, cellLen);
+    }
+    slope *= waveStrength;
 
     // Anneaux : chaque anneau est un paquet de 2 ou 3 crêtes concentriques.
     // Le front avance à ringSpeed ; les crêtes le suivent sur ringWidth.
@@ -300,6 +315,43 @@ void main() {
         slope += (dist > 1e-4 ? d / dist : vec2(0.0)) * (-sin(phase)) * envelope * fade * ringStrength * resolved;
     }
 
+    // Sillage : point du chemin le plus proche de la case (continu, pas des
+    // anneaux posés de loin en loin). En ce point : une bande d'écume au
+    // milieu, qui s'élargit, et deux crêtes, les bras du V, qui s'écartent à
+    // 0,36 fois la vitesse (angle de Kelvin, ~20°) ; dans un virage, le bras
+    // extérieur tourne en arc autour du coude.
+    if (all(greaterThan(center, wakeBox.xy)) && all(lessThan(center, wakeBox.zw))) {
+        float side = 1e9, age = 0.0, speed = 0.0;
+        bool ahead = false;
+        for (int i = 0; i < 15; i++) {
+            vec4 a = wake[i], b = wake[i + 1];
+            if ((a.w <= 0.0 && b.w <= 0.0) || time - a.z > wakeLife) continue;
+            vec2 ab = b.xy - a.xy;
+            float len2 = dot(ab, ab);
+            if (len2 < 1e-6 || len2 > 6.25) continue;   // trou dans le chemin (sorti de l'eau, monté en barque)
+            float raw = dot(center - a.xy, ab) / len2;
+            float t = clamp(raw, 0.0, 1.0);
+            float d = length(center - (a.xy + ab * t));
+            if (d < side) {
+                side = d;
+                age = time - mix(a.z, b.z, t);
+                speed = mix(a.w, b.w, t);
+                ahead = i == 0 && raw < 0.0;   // devant la poupe ou le nageur : rien
+            }
+        }
+        if (!ahead && age >= 0.0 && age < wakeLife) {
+            float fade = 1.0 - age / wakeLife;
+            // Écume du milieu : s'efface lentement (la trace reste) ; crêtes : vite.
+            float core = 0.8 * exp(-pow(side / (wakeWidth * (0.7 + 0.5 * age)), 2.0)) * fade * min(speed / 1.5, 1.0);
+            fade *= fade;
+            // Crête : au moins une demi-case de large (de loin, sinon pointillés).
+            float arm = side - (wakeWidth + 0.36 * speed * age);
+            float crestWidth = max(0.15 + 0.08 * age, 0.6 * cellLen);
+            float crest = exp(-arm * arm / (crestWidth * crestWidth)) * fade * min(speed / 1.5, 1.0);
+            foamRing = max(foamRing, max(core, crest));
+        }
+    }
+
     vec3 n = normalize(vec3(-slope.x, 1.0, -slope.y));
     // Vue 2D : eye2d.y = hauteur de l'œil au-dessus de l'eau.
     vec3 eye = eye2d.w > 0.5 ? vec3(eye2d.x, surfaceY + eye2d.y, eye2d.z) : viewPos;
@@ -330,10 +382,10 @@ void main() {
         vec2 d = (center - moonPoint) + slope * 0.8;
         float rr = length(d) / MOON_RADIUS;
         vec2 q = d / MOON_RADIUS;
-        float brightness = clamp(dot(moonColor, vec3(0.299, 0.587, 0.114)) / 0.3, 0.0, 1.5);
+        float brightness = clamp(moonLight / 0.3, 0.0, 1.5);
         // Mers (taches sombres) : bruit lu sur le disque ; bord un peu plus
         // sombre (assombrissement centre-bord).
-        float maria = smoothstep(0.52, 0.68, 0.6 * moonNoise(q * 2.3 + 4.0) + 0.4 * moonNoise(q * 5.1 + 9.0));
+        float maria = smoothstep(0.52, 0.68, 0.6 * valueNoise(q * 2.3 + 4.0) + 0.4 * valueNoise(q * 5.1 + 9.0));
         float limb = sqrt(max(1.0 - rr * rr, 0.0));
         // Luminosité moyenne : les symboles varient entre mers et plaines
         // (trop clair, tout le disque prendrait le même symbole).

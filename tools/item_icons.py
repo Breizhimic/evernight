@@ -39,6 +39,8 @@ ICONS = {
     "map": ("I_Map", None),
     "key": ("I_Key01", None),
     "pelt": ("I_WolfFur", None),
+    "bear_pelt": ("I_WolfFur", (146, 98, 60)),
+    "panther_pelt": ("I_WolfFur", (232, 176, 92)),
     "silk": ("I_Fabric", (214, 214, 226)),
 }
 

@@ -20,7 +20,7 @@ namespace core {
 //   Charger     > Automatique, Partie 1 à 3 (confirmer : le jeu en cours est perdu)
 //   Paramètres > Graphismes (affichage, résolution, synchro, images/s,
 //                anticrénelage, mini-carte, infos techniques)
-//              > Son (volumes : général, musique, effets, ambiance)
+//              > Son (volumes : général, musique, effets, ambiance, créatures)
 //              > Commandes (deux touches par action, molette)
 //   Quitter
 //
@@ -51,6 +51,7 @@ public:
     // vide : pas de sauvegarde (île de test).
     void setMap(const std::string& map) { map_ = map; }
     void setAudio(Audio* audio) { audio_ = audio; }   // sons : déplacement, validation, retour, refus
+    bool quitLoses = false;   // en danger, quitter ne sauvegarde pas : une 2e validation
     // Après SaveGame / LoadGame : l'emplacement choisi (0 : automatique).
     int commandSlot() const { return commandSlot_; }
     // Résultat d'une sauvegarde demandée (message, liste relue).
@@ -64,7 +65,7 @@ public:
 private:
     enum class Id {
         Resume, Map, Inventory, SaveMenu, LoadMenu, Settings, Quit, Graphics, Controls, Back, Continue, NewGame,
-        Display, Resolution, VSync, FpsLimit, Antialias, Minimap, Debug, Sound, MasterVolume, MusicVolume, EffectsVolume, AmbienceVolume,
+        Display, Resolution, VSync, FpsLimit, Antialias, Minimap, Debug, Sound, MasterVolume, MusicVolume, EffectsVolume, AmbienceVolume, CreaturesVolume,
         VillagersShown,
         Key, WheelSensitivity, InvertWheel, ResetKeys, SaveSlot, LoadSlot,
     };

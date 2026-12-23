@@ -151,6 +151,9 @@ void LightingUniforms::fetch(const Shader& shader) {
     shadowDirs_ = GetShaderLocation(shader, "shadowDirs");
     lightMap_ = GetShaderLocation(shader, "lightMap");
     lightMapRect_ = GetShaderLocation(shader, "lightMapRect");
+    rings_ = GetShaderLocation(shader, "glowRings");
+    ringColors_ = GetShaderLocation(shader, "glowRingColors");
+    ringCount_ = GetShaderLocation(shader, "glowRingCount");
 }
 
 void LightingUniforms::apply(const FrameLighting& f) const {
@@ -172,6 +175,9 @@ void LightingUniforms::apply(const FrameLighting& f) const {
     const int lightMapUnit = 15;   // = LightMap::kTextureUnit
     rlSetUniform(lightMap_, &lightMapUnit, RL_SHADER_UNIFORM_INT, 1);
     rlSetUniform(lightMapRect_, &f.lightMapRect, RL_SHADER_UNIFORM_VEC4, 1);
+    rlSetUniform(rings_, f.rings.data(), RL_SHADER_UNIFORM_VEC4, FrameLighting::kMaxRings);
+    rlSetUniform(ringColors_, f.ringColors.data(), RL_SHADER_UNIFORM_VEC4, FrameLighting::kMaxRings);
+    rlSetUniform(ringCount_, &f.ringCount, RL_SHADER_UNIFORM_INT, 1);
     rlDisableShader();
 }
 

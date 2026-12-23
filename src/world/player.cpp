@@ -1,5 +1,6 @@
 #include "world/player.h"
 
+#include "world/angles.h"
 #include "world/island.h"
 #include "world/prop_grid.h"
 
@@ -10,22 +11,8 @@ namespace world {
 
 namespace {
 
-constexpr float kPi = 3.14159265f;
 constexpr float kAcceleration = 10.0f;   // rapidité à atteindre la vitesse voulue (1/s)
 constexpr float kTurnRate = 12.0f;       // rapidité à se tourner (1/s)
-
-// Fraction du chemin à parcourir pendant dt pour suivre une cible avec un
-// lissage exponentiel : même résultat à 60 ou à 240 images par seconde.
-float smoothFactor(float rate, float dt) {
-    return 1.0f - std::exp(-rate * dt);
-}
-
-// Écart d'angle ramené dans [-pi, pi] (pour tourner du côté le plus court).
-float angleDelta(float from, float to) {
-    float d = std::fmod(to - from + kPi, 2.0f * kPi);
-    if (d < 0.0f) d += 2.0f * kPi;
-    return d - kPi;
-}
 
 }  // namespace
 
@@ -36,6 +23,12 @@ void Player::spawn(float x, float z) {
     y_ = vy_ = 0.0f;
     airborne_ = false;
     swimming_ = false;
+    dashTime_ = kDashTime;
+}
+
+void Player::dash(float dx, float dz) {
+    facing_ = dashDirection_ = std::atan2(dx, dz);
+    dashTime_ = 0.0f;
 }
 
 void Player::carry(float x, float y, float z, float facing, float vx, float vz) {
@@ -48,6 +41,7 @@ void Player::carry(float x, float y, float z, float facing, float vx, float vz) 
     vy_ = 0.0f;
     airborne_ = false;
     swimming_ = false;
+    dashTime_ = kDashTime;
     events_ = PlayerEvents{};
     landTime_ = 10.0f;
 }
@@ -57,8 +51,7 @@ float Player::speed() const {
 }
 
 namespace {
-// Distance approximative (m) au-delà de la côte : la mesure de côte de l'île
-// vaut 1 sur le rivage et s'exprime en rayons.
+// Distance (m) au-delà de la rive ; 0 sur la terre et sur un pont.
 float waterDistance(const Island& island, float x, float z) {
     const float d = island.coastDistance(x, z);
     if (d <= 0.0f || island.bridgeAt(x, z, nullptr)) return 0.0f;   // sur un pont : au sec
@@ -101,7 +94,9 @@ bool Player::walkable(float x, float z, const Island& island) const {
         const Bounds b = island.bounds();
         return x > b.x0 + 2.0f && x < b.x1 - 2.0f && z > b.z0 + 2.0f && z < b.z1 - 2.0f;
     }
-    return island.slopeAt(x, z) <= kMaxWalkSlope;
+    if (island.slopeAt(x, z) <= kMaxWalkSlope) return true;
+    // Poussé sur une pente trop raide : il peut en redescendre.
+    return island.slopeAt(x_, z_) > kMaxWalkSlope && island.heightAt(x, z) < island.heightAt(x_, z_);
 }
 
 void Player::update(const MoveIntent& intent, float dt, const Island& island, const PropGrid& props) {
@@ -131,6 +126,14 @@ void Player::update(const MoveIntent& intent, float dt, const Island& island, co
     const float k = smoothFactor(kAcceleration * (airborne_ ? 0.15f : (swimming_ ? 0.3f : 1.0f)), dt);
     vx_ += (ix * maxSpeed - vx_) * k;
     vz_ += (iz * maxSpeed - vz_) * k;
+    // Esquive : vitesse imposée, vive au départ, à celle de la marche à l'arrivée.
+    if (swimming_) dashTime_ = kDashTime;
+    if (dashing()) {
+        const float t = dashProgress(), v = (8.0f - 5.5f * t * t) * inWater;
+        vx_ = std::sin(dashDirection_) * v;
+        vz_ = std::cos(dashDirection_) * v;
+        dashTime_ += dt;
+    }
 
     // Déplacement avec glissement : si le pas complet mène dans l'eau, on
     // essaie chaque axe séparément (on longe la côte au lieu de s'arrêter).
@@ -198,7 +201,7 @@ void Player::update(const MoveIntent& intent, float dt, const Island& island, co
     if (!airborne_ && !swimming_ && intent.jump && depthFraction(waterDistance(island, x_, z_), wadeDistance) < 0.5f) {
         airborne_ = true;
         airTime_ = 0.0f;
-        vy_ = kJumpSpeed * (ground < -0.05f ? 0.85f : 1.0f);   // moins haut depuis l'eau
+        vy_ = kJumpSpeed * (sink(island) > 0.05f ? 0.85f : 1.0f);   // moins haut depuis l'eau
         events_.jumped = true;
     }
     if (airborne_) {
@@ -222,8 +225,8 @@ void Player::update(const MoveIntent& intent, float dt, const Island& island, co
     }
 
     // Orientation : se tourne vers la direction de marche (moins vite à la nage).
-    if (speed() > 0.2f) {
-        const float target = std::atan2(vx_, vz_);
+    if (intent.look || speed() > 0.2f) {
+        const float target = intent.look ? intent.lookAt : std::atan2(vx_, vz_);
         facing_ += angleDelta(facing_, target) * smoothFactor(swimming_ ? 0.4f * kTurnRate : kTurnRate, dt);
     }
 }

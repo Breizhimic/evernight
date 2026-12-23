@@ -1,10 +1,13 @@
 #include "render/animal_model.h"
 
+#include "render/glb_materials.h"
+
 #include <raymath.h>
+#include <rlgl.h>
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
+#include <utility>
 
 namespace render {
 
@@ -79,23 +82,12 @@ bool AnimalModel::load(const std::string& path, const Shader& shader, float leng
             TraceLog(LOG_INFO, "ANIMAL: skeleton brought to the animation frame (scale %.1f)", static_cast<double>(s));
         }
     }
-    // Taille et sens : boîte du modèle au repos ; le plus long côté
-    // horizontal est la longueur du corps ; le museau est du côté de l'os
-    // de la tête.
-    UpdateModelAnimation(model_, *idle_, 0.0f);
+    // Taille : boîte du modèle au repos. Toutes ces bêtes regardent vers +z
+    // (le plus long côté tromperait : une araignée est plus large que longue).
     const BoundingBox box = GetModelBoundingBox(model_);
     const Vector3 size = Vector3Subtract(box.max, box.min);
-    const bool alongX = size.x > size.z;
-    scale_ = length / std::max(alongX ? size.x : size.z, 1e-4f);
+    scale_ = length / std::max(size.z, 1e-4f);
     length_ = length;
-    float head = 1.0f;
-    for (unsigned i = 0; i < model_.skeleton.boneCount; ++i) {
-        if (std::strcmp(model_.skeleton.bones[i].name, "Head") != 0) continue;
-        const Vector3 h = idle_->keyframePoses[0][i].translation;
-        const Vector3 c = Vector3Scale(Vector3Add(box.min, box.max), 0.5f);
-        head = alongX ? h.x - c.x : h.z - c.z;
-    }
-    headAngle_ = alongX ? (head > 0.0f ? PI / 2.0f : -PI / 2.0f) : (head > 0.0f ? 0.0f : PI);
     // Milieu de la boîte (repère du modèle) : posé sur la position de la bête.
     center_ = Vector3Scale(Vector3Add(box.min, box.max), 0.5f);
     // Dos : un peu sous le haut de la boîte au repos (la tête dépasse).
@@ -108,12 +100,28 @@ bool AnimalModel::load(const std::string& path, const Shader& shader, float leng
         Color& c = model_.materials[i].maps[MATERIAL_MAP_DIFFUSE].color;
         c = Color{toSrgb(c.r), toSrgb(c.g), toSrgb(c.b), c.a};
         model_.materials[i].shader = shader;
+        colors_.push_back(c);
+    }
+    // Matériau i + 1 de raylib : le i-ème du fichier.
+    static const std::pair<const char*, Part> kParts[] = {
+        {"Main", Part::Body},       {"Main_Dark", Part::Body}, {"Material", Part::Body}, {"Main_Light", Part::Belly}, {"Hair", Part::Mane},
+        {"Muzzle", Part::Muzzle},   {"Nose", Part::Muzzle},    {"Hooves", Part::Hooves}, {"Horn", Part::Horn},         {"Antler", Part::Antler},
+    };
+    parts_.assign(static_cast<size_t>(model_.materialCount), Part::Other);
+    const std::vector<std::string> materials = readGlbMaterialNames(path);
+    for (size_t i = 0; i < materials.size() && i + 1 < parts_.size(); ++i) {
+        for (const auto& [name, part] : kParts) {
+            if (materials[i] == name) parts_[i + 1] = part;
+        }
     }
     shader_ = shader;
     locViewPos_ = GetShaderLocation(shader_, "viewPos");
     locClipBelow_ = GetShaderLocation(shader_, "clipBelow");
     locSelfLight_ = GetShaderLocation(shader_, "selfLight");
     locSkinned_ = GetShaderLocation(shader_, "skinned");
+    locLegs_ = GetShaderLocation(shader_, "coatLegs");
+    locSpots_ = GetShaderLocation(shader_, "coatSpots");
+    locGrain_ = GetShaderLocation(shader_, "coatGrain");
     return true;
 }
 
@@ -128,6 +136,8 @@ void AnimalModel::unload() {
         UnloadModel(model_);
     }
     model_ = Model{};
+    parts_.clear();
+    colors_.clear();
     shader_ = Shader{};
 }
 
@@ -225,18 +235,48 @@ void AnimalModel::poseAction(Act act, float progress, float speed, float walkSpe
     apply(poseA_);
 }
 
-void AnimalModel::draw(Vector3 feet, float facing, Vector3 cameraPosition, float clipBelow) const {
+void AnimalModel::draw(Vector3 feet, float facing, Vector3 cameraPosition, float clipBelow, const Coat* coat, std::uint32_t seed) const {
     if (!ready() || shader_.id == 0) return;
     SetShaderValue(shader_, locViewPos_, &cameraPosition, SHADER_UNIFORM_VEC3);
     SetShaderValue(shader_, locClipBelow_, &clipBelow, SHADER_UNIFORM_FLOAT);
     SetShaderValue(shader_, locSelfLight_, &selfLight, SHADER_UNIFORM_FLOAT);
-    const float skinned = 1.0f;   // os déformés sur le GPU (DrawModelEx envoie leur pose)
+    const float skinned = 1.0f;   // os déformés sur le GPU
     SetShaderValue(shader_, locSkinned_, &skinned, SHADER_UNIFORM_FLOAT);
+    if (shader_.locs != nullptr && shader_.locs[SHADER_LOC_MATRIX_BONETRANSFORMS] >= 0 && model_.boneMatrices != nullptr) {
+        rlEnableShader(shader_.id);
+        rlSetUniformMatrices(shader_.locs[SHADER_LOC_MATRIX_BONETRANSFORMS], model_.boneMatrices, static_cast<int>(std::min(model_.skeleton.boneCount, 64U)));
+    }
+    const auto rgb = [](Color c, float w) {
+        return Vector4{static_cast<float>(c.r) / 255.0f, static_cast<float>(c.g) / 255.0f, static_cast<float>(c.b) / 255.0f, w};
+    };
     // Le milieu de la boîte du modèle tombe sur la position de la bête.
-    const float yaw = facing - headAngle_;
-    const Vector3 c{center_.x * scale_, 0.0f, center_.z * scale_};
-    const Vector3 offset{std::cos(yaw) * c.x + std::sin(yaw) * c.z, 0.0f, -std::sin(yaw) * c.x + std::cos(yaw) * c.z};
-    DrawModelEx(model_, Vector3Subtract(feet, offset), Vector3{0.0f, 1.0f, 0.0f}, yaw * RAD2DEG, Vector3{scale_, scale_, scale_}, WHITE);
+    const float scale = scale_ * (coat != nullptr ? coat->size : 1.0f);
+    const Matrix place = MatrixMultiply(MatrixTranslate(-center_.x, 0.0f, -center_.z), MatrixMultiply(MatrixMultiply(MatrixScale(scale, scale, scale), MatrixRotate(Vector3{0.0f, 1.0f, 0.0f}, facing)),
+                                                                                                      MatrixTranslate(feet.x, feet.y, feet.z)));
+    const Matrix transform = MatrixMultiply(model_.transform, place);
+    for (int i = 0; i < model_.meshCount; ++i) {
+        const int m = model_.meshMaterial[i];
+        const Part part = parts_[static_cast<size_t>(m)];
+        const int horns = part == Part::Horn ? 1 : (part == Part::Antler ? 2 : 0);
+        if (horns != 0 && horns != (coat != nullptr ? coat->horns : 1)) continue;
+        Color color{};
+        if (coat != nullptr) {
+            color = part == Part::Body ? coat->body : part == Part::Belly ? coat->belly : part == Part::Mane ? coat->mane
+                    : part == Part::Muzzle ? coat->muzzle : part == Part::Hooves ? coat->hooves : Color{};
+        }
+        model_.materials[m].maps[MATERIAL_MAP_DIFFUSE].color = color.a != 0 ? color : colors_[static_cast<size_t>(m)];
+        const bool skin = coat != nullptr && (part == Part::Body || part == Part::Belly);   // pas les crins, les yeux, les sabots
+        const Vector4 legs = skin && coat->legsTop > 0.0f ? rgb(coat->legs, coat->legsTop / scale) : Vector4{};
+        const Vector4 spots = skin && coat->spotsShare > 0.0f ? rgb(coat->spots, coat->spotsShare) : Vector4{};
+        const Vector2 grain{skin ? coat->spotsSize / scale : 1.0f, static_cast<float>(seed % 97U)};
+        SetShaderValue(shader_, locLegs_, &legs, SHADER_UNIFORM_VEC4);
+        SetShaderValue(shader_, locSpots_, &spots, SHADER_UNIFORM_VEC4);
+        SetShaderValue(shader_, locGrain_, &grain, SHADER_UNIFORM_VEC2);
+        DrawMesh(model_.meshes[i], model_.materials[m], transform);
+    }
+    const Vector4 none{};   // shader partagé
+    SetShaderValue(shader_, locLegs_, &none, SHADER_UNIFORM_VEC4);
+    SetShaderValue(shader_, locSpots_, &none, SHADER_UNIFORM_VEC4);
 }
 
 }  // namespace render

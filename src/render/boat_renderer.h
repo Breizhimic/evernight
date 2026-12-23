@@ -35,7 +35,6 @@ public:
     void build(const std::vector<world::Boat>& boats, const world::Island& island, Rectangle area, float time, int rowed,
                float k);
     void draw(const GlyphRenderer& renderer, const GlyphAtlas& atlas, float time) const;
-    bool empty() const { return batch_.count() == 0; }
     int glyphCount() const { return batch_.count(); }
 
     // Siège du rameur (repère de la barque) : on y pose le personnage.

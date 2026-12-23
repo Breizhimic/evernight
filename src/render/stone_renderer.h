@@ -30,7 +30,6 @@ public:
     // (LightingUniforms), envoyés avant.
     void draw(const Mesh& mesh, const GlyphAtlas& atlas) const;
     const Shader& shader() const { return shader_; }
-    const StoneStyle& style() const { return style_; }
 
     // Mode « texte » : au lieu des symboles, écrit couleur + ton dans une
     // image cachée (convertie ensuite en lignes de texte, voir AsciiPass).

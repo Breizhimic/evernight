@@ -1,5 +1,5 @@
 // Éclairage et brouillard partagés par tous les shaders (inclus par
-// #include "lighting.glsl" : voir render/shader_loader).
+// #include "lighting.glsl", après noise.glsl : voir render/shader_loader).
 //
 // Nuit : une lune faible et bleutée, une lumière ambiante très sombre, et
 // jusqu'à 8 lumières ponctuelles chaudes (feux, lanternes) qui font les
@@ -13,7 +13,7 @@ uniform vec4 lightColor[8];    // rgb = couleur x intensité
 uniform int lightCount;
 uniform vec3 fogColor;
 uniform float fogDensity;      // par mètre
-uniform float fogHeight;       // m : au-dessus, le brouillard s'éclaircit
+uniform float fogHeight;       // m au-dessus de la mer : plus haut, le brouillard s'éclaircit
 uniform vec3 viewPos;          // position de la caméra
 uniform vec2 fogDrift;         // m : déplacement cumulé des nappes de brouillard (vent)
 
@@ -23,11 +23,24 @@ uniform vec2 fogDrift;         // m : déplacement cumulé des nappes de brouill
 uniform sampler2D lightMap;
 uniform vec4 lightMapRect;
 
+// Ondes de la cloche à main et des chefs (anneaux qui s'élargissent), cercles
+// de feu au sol.
+uniform vec4 glowRings[8];         // x, z du centre, rayon (m), force
+uniform vec4 glowRingColors[8];    // rgb, épaisseur de l'anneau (m ; 0 = cercle plein)
+uniform int glowRingCount;
+
 vec3 mapLights(vec3 p) {
-    if (lightMapRect.z <= 0.0) return vec3(0.0);
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 8; i++) {
+        if (i >= glowRingCount) break;
+        float off = length(p.xz - glowRings[i].xy) - glowRings[i].z;
+        off = glowRingColors[i].w > 0.0 ? off / glowRingColors[i].w : max(off, 0.0) / 0.2;
+        sum += glowRingColors[i].rgb * glowRings[i].w * exp(-off * off);
+    }
+    if (lightMapRect.z <= 0.0) return sum;
     vec2 uv = (p.xz - lightMapRect.xy) / lightMapRect.zw;
-    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
-    return textureLod(lightMap, vec2(uv.x, 1.0 - uv.y), 0.0).rgb * 4.0;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return sum;
+    return sum + textureLod(lightMap, vec2(uv.x, 1.0 - uv.y), 0.0).rgb * 4.0;
 }
 
 // Couleur éclairée trop forte (près d'une lanterne ou d'un feu) : au lieu
@@ -51,7 +64,8 @@ float pointAttenuation(float d, float radius) {
 
 // Lumière des feux et lanternes reçue en p. `n` = normale ; wrap > 0 laisse
 // passer un peu de lumière sur les faces tournées à l'opposé (herbe fine).
-vec3 pointLights(vec3 p, vec3 n, float wrap) {
+// shade : part de la lumière n° shadeLight cachée par une ombre portée (-1 = aucune).
+vec3 pointLights(vec3 p, vec3 n, float wrap, float shade, int shadeLight) {
     vec3 sum = mapLights(p);
     for (int i = 0; i < 8; i++) {
         if (i >= lightCount) break;
@@ -59,58 +73,33 @@ vec3 pointLights(vec3 p, vec3 n, float wrap) {
         float d = length(toLight);
         if (d >= lightPos[i].w) continue;
         float facing = (dot(n, toLight / max(d, 1e-4)) + wrap) / (1.0 + wrap);
-        sum += lightColor[i].rgb * max(facing, 0.0) * pointAttenuation(d, lightPos[i].w);
-    }
-    return sum;
-}
-
-// Éclairage complet (ambiante + lune + lumières ponctuelles).
-vec3 sceneLighting(vec3 p, vec3 n, float wrap) {
-    float moon = max((dot(n, moonDir) + wrap) / (1.0 + wrap), 0.0);
-    return ambientColor + moonColor * moon + pointLights(p, n, wrap);
-}
-
-// Idem avec ombres portées (vue 2D) : shadow.x retire une part de la lune,
-// shadow.y une part de la lumière ponctuelle n° shadowLight (-1 = aucune).
-vec3 sceneLightingShadowed(vec3 p, vec3 n, float wrap, vec2 shadow, int shadowLight) {
-    float moon = max((dot(n, moonDir) + wrap) / (1.0 + wrap), 0.0);
-    vec3 sum = ambientColor + moonColor * moon * (1.0 - shadow.x) + mapLights(p);
-    for (int i = 0; i < 8; i++) {
-        if (i >= lightCount) break;
-        vec3 toLight = lightPos[i].xyz - p;
-        float d = length(toLight);
-        if (d >= lightPos[i].w) continue;
-        float facing = (dot(n, toLight / max(d, 1e-4)) + wrap) / (1.0 + wrap);
         vec3 c = lightColor[i].rgb * max(facing, 0.0) * pointAttenuation(d, lightPos[i].w);
-        if (i == shadowLight) c *= 1.0 - shadow.y;
+        if (i == shadeLight) c *= 1.0 - shade;
         sum += c;
     }
     return sum;
 }
 
-// Bruit lissé pour les nappes de brouillard (noms propres à ce fichier).
-float fogHash(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
+// Éclairage complet (ambiante + lune + lumières ponctuelles), avec ombres
+// portées (vue 2D) : shadow.x retire une part de la lune, shadow.y une part de
+// la lumière ponctuelle n° shadowLight (-1 = aucune).
+vec3 sceneLightingShadowed(vec3 p, vec3 n, float wrap, vec2 shadow, int shadowLight) {
+    float moon = max((dot(n, moonDir) + wrap) / (1.0 + wrap), 0.0);
+    return ambientColor + moonColor * moon * (1.0 - shadow.x) + pointLights(p, n, wrap, shadow.y, shadowLight);
 }
 
-float fogNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(fogHash(i), fogHash(i + vec2(1.0, 0.0)), f.x),
-               mix(fogHash(i + vec2(0.0, 1.0)), fogHash(i + vec2(1.0, 1.0)), f.x), f.y);
+vec3 sceneLighting(vec3 p, vec3 n, float wrap) {
+    return sceneLightingShadowed(p, n, wrap, vec2(0.0), -1);
 }
 
 // Part du brouillard en p (0 = net, 1 = couleur du brouillard) : croît avec
-// la distance, plus épais près du sol, et en nappes (bruit de ~8 m) qui
-// dérivent avec le vent.
+// la distance, plus épais dans les terres basses et sur l'eau, et en nappes
+// (bruit de ~8 m) qui dérivent avec le vent.
 float fogAmount(vec3 p) {
     float d = length(p - viewPos);
     float heightFactor = exp(-max(p.y, 0.0) / max(fogHeight, 0.01));
     vec2 q = (p.xz - fogDrift) * 0.12;
-    float patches = 0.65 * fogNoise(q) + 0.35 * fogNoise(q * 2.3 + 7.0);
+    float patches = 0.65 * valueNoise(q) + 0.35 * valueNoise(q * 2.3 + 7.0);
     return 1.0 - exp(-fogDensity * d * (0.4 + 0.6 * heightFactor) * (0.45 + 1.1 * patches));
 }
 

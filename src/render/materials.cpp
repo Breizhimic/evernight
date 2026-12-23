@@ -31,24 +31,11 @@ Vector3 readVector(const core::IniFile& ini, const std::string& section, const s
     return Vector3{std::max(v[0], 0.0f), std::max(v[1], 0.0f), std::max(v[2], 0.0f)};
 }
 
-// Mots séparés par des espaces.
-std::vector<std::string> words(const std::string& text) {
-    std::vector<std::string> out;
-    size_t start = 0;
-    while (start < text.size()) {
-        size_t end = text.find(' ', start);
-        if (end == std::string::npos) end = text.size();
-        if (end > start) out.push_back(text.substr(start, end - start));
-        start = end + 1;
-    }
-    return out;
-}
-
-// Liste de couleurs « r g b  r g b ... » (8 au plus).
+// Liste de couleurs « r g b  r g b ... » (12 au plus).
 std::vector<Color> readColors(const core::IniFile& ini, const std::string& section, const std::string& key) {
     std::vector<Color> out;
-    float v[24];
-    const int n = ini.numbers(section, key, v, 24);
+    float v[36];
+    const int n = ini.numbers(section, key, v, 36);
     auto channel = [](float c) { return static_cast<unsigned char>(std::clamp(c, 0.0f, 255.0f)); };
     for (int i = 0; i + 2 < n; i += 3) out.push_back(Color{channel(v[i]), channel(v[i + 1]), channel(v[i + 2]), 255});
     return out;
@@ -152,6 +139,27 @@ bool loadMaterials(const std::string& path, MaterialLibrary& out) {
     core::IniFile ini;
     if (!ini.load(path)) return false;
 
+    // Bâtiments de métier des villes : towns.ini, à côté de materials.ini.
+    core::IniFile towns;
+    const size_t slash = path.find_last_of("/\\");
+    if (towns.load((slash == std::string::npos ? std::string{} : path.substr(0, slash + 1)) + "towns.ini")) {
+        const char* const sections[4] = {"hamlet", "town", "city", "fort"};
+        for (int i = 0; i < 4; ++i) {
+            world::PropSettings::TownBuildings& b = out.props.townBuildings[i];
+            auto count = [&](const char* key, int& v) { v = std::clamp(static_cast<int>(towns.number(sections[i], key, static_cast<float>(v))), 0, 12); };
+            count("inns", b.inns);
+            count("forges", b.forges);
+            count("chapels", b.chapels);
+            count("stables", b.stables);
+            count("stalls", b.stalls);
+            auto people = [&](const char* key, int& v) { v = std::clamp(static_cast<int>(towns.number(sections[i], key, static_cast<float>(v))), 0, 40); };
+            people("folk_min", b.folkMin);
+            people("folk_max", b.folkMax);
+            people("guards", b.guards);
+            b.folkMax = std::max(b.folkMax, b.folkMin);
+        }
+    }
+
     readRecipe(ini, "sand", out.sand);
     readRecipe(ini, "grass", out.grass);
     readRecipe(ini, "blades", out.blades);
@@ -213,6 +221,50 @@ bool loadMaterials(const std::string& path, MaterialLibrary& out) {
     li.fogHeight = ini.number("light", "fog_height", li.fogHeight);
     li.shadowStrength = ini.number("light", "shadow_strength", li.shadowStrength);
     li.shadowLength = std::max(ini.number("light", "shadow_length", li.shadowLength), 0.0f);
+
+    DuskStyle& du = out.dusk;
+    du.dayMinutes = std::max(ini.number("dusk", "day_minutes", du.dayMinutes), 0.1f);
+    du.startHour = ini.number("dusk", "start_hour", du.startHour);
+    readPair(ini, "dusk", "hours", du.from, du.to);
+    du.fade = std::max(ini.number("dusk", "fade", du.fade), 0.01f);
+    if (ini.numbers("dusk", "direction", v3, 3) == 3) du.direction = Vector3{v3[0], v3[1], v3[2]};
+    du.color = readColor(ini, "dusk", "color", du.color);
+    du.intensity = ini.number("dusk", "intensity", du.intensity);
+    du.ambient = readColor(ini, "dusk", "ambient", du.ambient);
+    du.fogColor = readColor(ini, "dusk", "fog_color", du.fogColor);
+    du.shadowLength = std::max(ini.number("dusk", "shadow_length", du.shadowLength), 0.0f);
+    du.band = std::clamp(ini.number("dusk", "band", du.band), 0.0f, 1.0f);
+    du.bandHeight = std::clamp(ini.number("dusk", "band_height", du.bandHeight), 0.0f, 1.0f);
+
+    DawnStyle& da = out.dawn;
+    da.rise = std::max(ini.number("dawn", "rise", da.rise), 0.1f);
+    readPair(ini, "dawn", "hours", da.from, da.to);
+    da.fade = std::max(ini.number("dawn", "fade", da.fade), 0.01f);
+    da.color = readColor(ini, "dawn", "color", da.color);
+    da.colorLow = readColor(ini, "dawn", "color_low", da.colorLow);
+    da.intensity = ini.number("dawn", "intensity", da.intensity);
+    da.ambient = readColor(ini, "dawn", "ambient", da.ambient);
+    da.fogColor = readColor(ini, "dawn", "fog_color", da.fogColor);
+    da.fogDensity = std::max(ini.number("dawn", "fog_density", da.fogDensity), 0.0f);
+    da.shadowLength = std::max(ini.number("dawn", "shadow_length", da.shadowLength), 0.0f);
+
+    // Endurance ([stamina]) : coût par seconde de la course et du galop.
+    out.stamina.run = std::clamp(ini.number("stamina", "run", out.stamina.run), 0.0f, 100.0f);
+    out.stamina.gallop = std::clamp(ini.number("stamina", "gallop", out.stamina.gallop), 0.0f, 100.0f);
+    out.combat.dodge = std::clamp(ini.number("combat", "dodge", out.combat.dodge), 0.0f, 100.0f);
+    out.combat.block = std::clamp(ini.number("combat", "block", out.combat.block), 0.0f, 100.0f);
+    out.combat.bellMana = std::clamp(ini.number("combat", "bell_mana", out.combat.bellMana), 0.0f, 100.0f);
+    out.combat.bellRange = std::clamp(ini.number("combat", "bell_range", out.combat.bellRange), 1.0f, 30.0f);
+
+    BellStyle& be = out.bells;
+    be.chapelRange = std::max(ini.number("bells", "chapel_range", be.chapelRange), 0.0f);
+    be.chapelHearing = std::max(ini.number("bells", "chapel_hearing", be.chapelHearing), 1.0f);
+    be.great = ini.text("bells", "great", be.great);
+    be.greatRange = std::max(ini.number("bells", "great_range", be.greatRange), 0.0f);
+    be.greatHearing = std::max(ini.number("bells", "great_hearing", be.greatHearing), 1.0f);
+    be.tolls = std::clamp(static_cast<int>(ini.number("bells", "tolls", static_cast<float>(be.tolls))), 0, 40);
+    be.tollInterval = std::max(ini.number("bells", "toll_interval", be.tollInterval), 0.2f);
+    be.restless = std::clamp(ini.number("bells", "restless", be.restless), 1.0f, 5.0f);
 
     FireStyle& fi = out.fire;
     fi.brazierColor = readColor(ini, "fire", "brazier_color", fi.brazierColor);
@@ -319,15 +371,44 @@ bool loadMaterials(const std::string& path, MaterialLibrary& out) {
         const int n = ini.numbers("places", key, v, 4);
         if (n >= 3) {
             k = MapStyle::PlaceKind{std::max(v[0], 1.0f), std::max(v[1], 0.0f), std::max(v[2], 0.0f),
-                                    n >= 4 ? std::clamp(static_cast<int>(v[3]), 0, 40) : 0};
+                                    n >= 4 ? std::clamp(static_cast<int>(v[3]), 0, 120) : 0};
         }
     };
     ma.houseStyle = ini.text("places", "house_style", "glyphs") == "text" ? MapStyle::HouseStyle::Text
                                                                            : MapStyle::HouseStyle::Glyphs;
-    placeKind("capital", ma.capital);
-    placeKind("city", ma.city);
+    placeKind("hamlet", ma.tiers[0]);
+    placeKind("town", ma.tiers[1]);
+    placeKind("city", ma.tiers[2]);
     placeKind("fort", ma.fort);
     placeKind("other", ma.other);
+    placeKind("hall", ma.hall);
+    placeKind("lighthouse", ma.lighthouse);
+    placeKind("ruin", ma.ruin);
+    placeKind("graves", ma.graves);
+    placeKind("necropolis", ma.necropolis);
+    placeKind("camp", ma.camp);
+    placeKind("mine", ma.mine);
+    placeKind("cave", ma.cave);
+    placeKind("statue", ma.statue);
+    world::TownSettings& to = ma.towns;
+    readPair(ini, "towns", "population", to.populationTown, to.populationCity);
+    to.spacing = std::clamp(ini.number("towns", "spacing", to.spacing), 0.1f, 1.0f);
+    {
+        float v[3];
+        if (ini.numbers("towns", "main_streets", v, 3) == 3) {
+            for (int i = 0; i < 3; ++i) to.mainStreets[i] = std::clamp(static_cast<int>(v[i]), 0, 8);
+        }
+        if (ini.numbers("towns", "lanes", v, 3) == 3) {
+            to.laneEvery = std::max(v[0], 6.0f);
+            to.laneMin = std::max(v[1], 4.0f);
+            to.laneMax = std::max(v[2], to.laneMin);
+        }
+    }
+    to.pavedCapitals = ini.flag("towns", "paved_capitals", to.pavedCapitals);
+    to.walls = ini.flag("towns", "walls", to.walls);
+    to.piers = ini.flag("towns", "piers", to.piers);
+    to.roadTravelers = std::clamp(ini.number("towns", "road_travelers", to.roadTravelers), 0.0f, 10.0f);
+    to.roadPedlars = std::clamp(ini.number("towns", "road_pedlars", to.roadPedlars), 0.0f, 1.0f);
 
     // Sentiers : tracé (monde) et terre battue (rendu).
     PathStyle& pa = out.path;
@@ -335,6 +416,7 @@ bool loadMaterials(const std::string& path, MaterialLibrary& out) {
     pa.paths.scale = std::max(ini.number("paths", "scale", pa.paths.scale), 0.001f);
     pa.paths.width = std::max(ini.number("paths", "width", pa.paths.width), 0.0f);
     readRecipe(ini, "paths", pa.ground);
+    readRecipe(ini, "paving", pa.paving);
 
     // Bois mort.
     WoodStyle& wo = out.wood;
@@ -372,11 +454,11 @@ bool loadMaterials(const std::string& path, MaterialLibrary& out) {
             d.inForest = habitat.find(" forest ") != std::string::npos;
             d.inMeadow = habitat.find(" meadow ") != std::string::npos;
             d.onPath = habitat.find(" path ") != std::string::npos;
-            for (const std::string& word : words(habitat)) {
+            for (const std::string& word : core::splitWords(habitat)) {
                 if (isNumber(word)) d.habitatBiomes.push_back(std::stoi(word));
             }
             // « test » = l'île de test (pas de carte, biome -1).
-            for (const std::string& word : words(ini.text(name, "biomes", ""))) {
+            for (const std::string& word : core::splitWords(ini.text(name, "biomes", ""))) {
                 if (isNumber(word)) d.onlyBiomes.push_back(std::stoi(word));
                 else if (word == "test") d.onlyBiomes.push_back(-1);
             }
@@ -407,6 +489,9 @@ bool loadMaterials(const std::string& path, MaterialLibrary& out) {
     w.forestCover = std::clamp(ini.number("trees", "forest_cover", w.forestCover), 0.0f, 1.0f);
     w.forestScale = std::max(ini.number("trees", "forest_scale", w.forestScale), 0.001f);
     out.treeSway = ini.number("trees", "sway", out.treeSway);
+    out.treeTextRamp = ini.text("trees", "text_symbols", out.treeTextRamp);
+    out.treeNeedleRamps = ini.text("trees", "needle_symbols", out.treeNeedleRamps);
+    out.treeTextBackground = std::clamp(ini.number("trees", "text_background", out.treeTextBackground), 0.0f, 1.0f);
 
     // Barques ([boats]) : placement sur les rives, conduite.
     world::BoatSettings& bo = out.boats;
@@ -417,18 +502,36 @@ bool loadMaterials(const std::string& path, MaterialLibrary& out) {
     bo.speed = std::clamp(ini.number("boats", "speed", bo.speed), 0.5f, 10.0f);
     bo.fastSpeed = std::clamp(ini.number("boats", "fast_speed", bo.fastSpeed), bo.speed, 12.0f);
     bo.turnRate = std::clamp(ini.number("boats", "turn_rate", bo.turnRate), 0.1f, 4.0f);
+    bo.ferryBase = std::max(ini.number("boats", "ferry_base", bo.ferryBase), 0.0f);
+    bo.ferryPerKm = std::max(ini.number("boats", "ferry_per_km", bo.ferryPerKm), 0.0f);
 
-    // Chevaux ([horses]) : troupeaux, allures, fuite.
-    world::HorseSettings& ho = out.horses;
-    ho.herdsPerKm2 = std::clamp(ini.number("horses", "herds_per_km2", ho.herdsPerKm2), 0.0f, 20.0f);
-    ho.clearingHerds = std::clamp(ini.number("horses", "clearing_herds", ho.clearingHerds), 0.0f, 1.0f);
-    ho.herdMin = std::clamp(static_cast<int>(ini.number("horses", "herd_min", static_cast<float>(ho.herdMin))), 1, 20);
-    ho.herdMax = std::clamp(static_cast<int>(ini.number("horses", "herd_max", static_cast<float>(ho.herdMax))), ho.herdMin, 30);
-    ho.walkSpeed = std::clamp(ini.number("horses", "walk_speed", ho.walkSpeed), 0.3f, 5.0f);
-    ho.trotSpeed = std::clamp(ini.number("horses", "trot_speed", ho.trotSpeed), ho.walkSpeed, 10.0f);
-    ho.gallopSpeed = std::clamp(ini.number("horses", "gallop_speed", ho.gallopSpeed), ho.trotSpeed, 20.0f);
-    ho.fleeDistance = std::clamp(ini.number("horses", "flee_distance", ho.fleeDistance), 0.0f, 60.0f);
-    ho.startleDistance = std::clamp(ini.number("horses", "startle_distance", ho.startleDistance), 0.0f, 20.0f);
+    // Chevaux ([horses]), autres bêtes paisibles ([animal.<nom>]) : troupeaux, allures, fuite.
+    const auto readHerds = [&ini](const std::string& s, world::HorseSettings& ho) {
+        ho.herdsPerKm2 = std::clamp(ini.number(s, "herds_per_km2", ho.herdsPerKm2), 0.0f, 20.0f);
+        ho.clearingHerds = std::clamp(ini.number(s, "clearing_herds", ho.clearingHerds), 0.0f, 1.0f);
+        ho.herdMin = std::clamp(static_cast<int>(ini.number(s, "herd_min", static_cast<float>(ho.herdMin))), 1, 20);
+        ho.herdMax = std::clamp(static_cast<int>(ini.number(s, "herd_max", static_cast<float>(ho.herdMax))), ho.herdMin, 30);
+        ho.walkSpeed = std::clamp(ini.number(s, "walk_speed", ho.walkSpeed), 0.3f, 5.0f);
+        ho.trotSpeed = std::max(std::clamp(ini.number(s, "trot_speed", ho.trotSpeed), 0.3f, 10.0f), ho.walkSpeed);
+        ho.gallopSpeed = std::clamp(ini.number(s, "gallop_speed", ho.gallopSpeed), ho.walkSpeed, 20.0f);
+        ho.fleeDistance = std::clamp(ini.number(s, "flee_distance", ho.fleeDistance), 0.0f, 60.0f);
+        ho.startleDistance = std::clamp(ini.number(s, "startle_distance", ho.startleDistance), 0.0f, 20.0f);
+        ho.length = std::clamp(ini.number(s, "length", ho.length), 0.3f, 4.0f);
+        ho.clearing = std::clamp(ini.number(s, "clearing", ho.clearing), 0.0f, 60.0f);
+        ho.farms = std::clamp(ini.number(s, "farms", ho.farms), 0.0f, 10.0f);
+        ho.biomes.clear();
+        for (const std::string& id : core::splitWords(ini.text(s, "biomes", ""))) ho.biomes.push_back(std::atoi(id.c_str()));
+    };
+    readHerds("horses", out.horses);
+    out.animals.clear();
+    for (const std::string& s : ini.sections("animal.")) {
+        AnimalStyle a;
+        a.name = s.substr(7);
+        a.model = ini.text(s, "model", "");
+        readHerds(s, a.herds);
+        for (const char c : a.name) a.herds.salt = a.herds.salt * 31U + static_cast<unsigned char>(c);   // tirages propres à chaque sorte
+        out.animals.push_back(a);
+    }
 
     // Ennemis ([enemies]) : camps de squelettes, vue, retour au camp.
     world::EnemySettings& en = out.enemies;
@@ -443,13 +546,51 @@ bool loadMaterials(const std::string& path, MaterialLibrary& out) {
     en.runSpeed = std::clamp(ini.number("enemies", "run_speed", en.runSpeed), en.walkSpeed, 10.0f);
     en.respawnTime = std::clamp(ini.number("enemies", "respawn_time", en.respawnTime), 10.0f, 7200.0f);
     en.selfLight = std::clamp(ini.number("enemies", "self_light", en.selfLight), 0.0f, 2.0f);
+    en.undeadLight = std::clamp(ini.number("enemies", "undead_light", en.undeadLight), 0.0f, 2.0f);
+    ini.numbers("enemies", "undead_eyes", en.undeadEyes, 3);
+    en.undeadHunch = std::clamp(ini.number("enemies", "undead_hunch", en.undeadHunch), -10.0f, 45.0f);
+    en.undeadSteps = std::clamp(static_cast<int>(ini.number("enemies", "undead_steps", static_cast<float>(en.undeadSteps))), 0, 30);
+    en.cultPlaces = core::splitBars(ini.text("enemies", "cult_places", ""));
+    ini.numbers("enemies", "cult_tint", en.cultTint, 3);
+    en.cultLight = std::clamp(ini.number("enemies", "cult_light", en.cultLight), 0.0f, 2.0f);
+    en.cultSize = std::clamp(static_cast<int>(ini.number("enemies", "cult_size", static_cast<float>(en.cultSize))), 1, 10);
+    en.roadPatrols = std::clamp(ini.number("enemies", "road_patrols", en.roadPatrols), 0.0f, 5.0f);
+    en.duskPatrols = std::clamp(ini.number("enemies", "dusk_patrols", en.duskPatrols), 0.0f, 5.0f);
+    en.attackers = std::clamp(static_cast<int>(ini.number("enemies", "attackers", static_cast<float>(en.attackers))), 1, 12);
+    en.beastsPerKm2 = std::clamp(ini.number("enemies", "beasts_per_km2", en.beastsPerKm2), 0.0f, 6.0f);
+    en.patrolSize = std::clamp(static_cast<int>(ini.number("enemies", "patrol_size", static_cast<float>(en.patrolSize))), 1, 10);
+
+    // Robes : [coat.<bête>.<nom>] ; couleurs des gens : [folk].
+    out.coats.clear();
+    for (const std::string& s : ini.sections("coat.")) {
+        const size_t dot = s.find('.', 5);
+        if (dot == std::string::npos) continue;
+        Coat c;
+        c.share = std::max(ini.number(s, "share", c.share), 0.0f);
+        for (const std::string& id : core::splitWords(ini.text(s, "biomes", ""))) c.biomes.push_back(std::atoi(id.c_str()));
+        c.body = readColor(ini, s, "body", c.body);
+        c.belly = readColor(ini, s, "belly", c.belly);
+        c.mane = readColor(ini, s, "mane", c.mane);
+        c.muzzle = readColor(ini, s, "muzzle", c.muzzle);
+        c.hooves = readColor(ini, s, "hooves", c.hooves);
+        c.legs = readColor(ini, s, "legs", c.legs);
+        c.legsTop = c.legs.a != 0 ? std::clamp(ini.number(s, "legs_top", 0.0f), 0.0f, 3.0f) : 0.0f;
+        c.spots = readColor(ini, s, "spots", c.spots);
+        c.spotsShare = c.spots.a != 0 ? std::clamp(ini.number(s, "spots_share", 0.0f), 0.0f, 1.0f) : 0.0f;
+        c.spotsSize = std::clamp(ini.number(s, "spots_size", c.spotsSize), 0.02f, 3.0f);
+        c.horns = std::clamp(static_cast<int>(ini.number(s, "horns", static_cast<float>(c.horns))), 0, 2);
+        c.size = std::clamp(ini.number(s, "size", c.size), 0.2f, 2.0f);
+        out.coats[s.substr(5, dot - 5)].push_back(c);
+    }
+    out.folk = FolkStyle{readColors(ini, "folk", "skins"),    readColors(ini, "folk", "hairs"), readColors(ini, "folk", "cloths"), readColors(ini, "folk", "shirts"),
+                         readColors(ini, "folk", "trousers"), readColors(ini, "folk", "furs"),  readColors(ini, "folk", "capes")};
 
     // Espèces : [trees] types = liste de noms, une section [tree.<nom>] par
     // espèce (rendu et placement, même ordre). Sans liste : une seule espèce,
     // lue dans [trees] (ancien format).
     out.trees.clear();
     w.species.clear();
-    std::vector<std::string> types = words(ini.text("trees", "types", ""));
+    std::vector<std::string> types = core::splitWords(ini.text("trees", "types", ""));
     const bool legacy = types.empty();
     if (legacy) types.push_back("pine");
     for (const std::string& name : types) {
@@ -470,7 +611,6 @@ bool loadMaterials(const std::string& path, MaterialLibrary& out) {
         tr.trunk = readColor(ini, s, "trunk", tr.trunk);
         tr.glyphSize = std::max(ini.number(s, "size", tr.glyphSize), 0.05f);
         tr.spacing = std::max(ini.number(s, "spacing", tr.spacing), 0.05f);
-        tr.tierSpacing = std::max(ini.number(s, "tier_spacing", tr.tierSpacing), 0.05f);
         tr.crownStart = std::clamp(ini.number(s, "crown_start", tr.crownStart), 0.0f, 0.9f);
         tr.branches = std::clamp(static_cast<int>(ini.number(s, "branches", static_cast<float>(tr.branches))), 3, 14);
         tr.strands = std::clamp(ini.number(s, "strands", tr.strands), 0.0f, 1.0f);
@@ -506,7 +646,7 @@ bool loadMaterials(const std::string& path, MaterialLibrary& out) {
         b.sandTint = readVector(ini, s, "sand_tint", b.sandTint);
         b.treeTint = readVector(ini, s, "tree_tint", b.treeTint);
         // Espèces d'arbres : « nom poids nom poids ... ».
-        const std::vector<std::string> list = words(ini.text(s, "species", ""));
+        const std::vector<std::string> list = core::splitWords(ini.text(s, "species", ""));
         for (size_t k = 0; k + 1 < list.size(); k += 2) {
             const auto it = std::find_if(out.trees.begin(), out.trees.end(),
                                          [&](const TreeStyle& t) { return t.name == list[k]; });

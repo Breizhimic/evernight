@@ -1,5 +1,7 @@
 #pragma once
 
+#include "world/places.h"
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -99,7 +101,15 @@ struct PlaceArea {
     float plaza = 0.0f;      // m : rayon de la place en terre battue (0 = aucune)
     float marker = 0.0f;     // m : hauteur de la pierre levée au centre (0 = aucune)
     int houses = 0;          // maisons autour de la place
-    std::uint8_t kind = 0;   // 0 lieu remarquable, 1 capitale, 2 ville, 3 fort
+    std::uint8_t kind = 0;   // 0 lieu remarquable, 1 capitale, 2 ville, 3 fort, 4 nécropole (enclos, clocher), 5 ruines bâties (ruines, donjon)
+    std::uint8_t tier = 0;   // ville : 0 hameau, 1 bourg, 2 grande ville
+    bool paved = false;      // rues pavées (capitales)
+    bool walls = false;      // ville fortifiée : enceinte (PropPlacement)
+    bool port = false;       // port : un quai (Island::buildBridges)
+    // Lieux d'Azgaar dans la ville (auberge, guilde...) : leur numéro dans
+    // la liste des lieux et leur bâtiment, construit à leur nom.
+    std::vector<std::pair<int, Trade>> halls;
+    Site site = Site::Town;  // lieu remarquable : son décor (PropPlacement::placeSite)
     float height = 0.0f;     // m : hauteur du sol aplani (calculée par setPlaces)
 };
 
@@ -110,6 +120,7 @@ struct Bridge {
     float halfWidth = 1.5f;      // m
     float ya = 0.0f, yb = 0.0f;  // m : hauteur du tablier aux extrémités (le sol)
     float arch = 0.0f;           // m : bosse au milieu (passage au-dessus de l'eau)
+    bool pier = false;           // quai d'un port : de la rive (a) au large (b), sur pilotis, sans garde-corps
     float length() const;
     float deckHeight(float t) const;   // t : 0 en a, 1 en b
 };
@@ -130,8 +141,9 @@ public:
     bool hasMap() const { return map_ != nullptr; }
 
     Ground groundAt(float x, float z) const;
-    // Idem, le biome du point étant déjà connu (biomeAt).
-    Ground groundAt(float x, float z, int biome) const;
+    // Idem, le biome du point étant déjà connu (biomeAt) ; ragged : plage
+    // plus ou moins large (part de sa largeur, pour un bord en dégradé).
+    Ground groundAt(float x, float z, int biome, float ragged = 0.0f) const;
 
     // Biomes (carte importée). La grille d'Azgaar est lue en un point décalé
     // par un bruit (frontières sinueuses, pas de lignes droites), puis
@@ -172,6 +184,8 @@ public:
     MapView mapView() const;
     float beachWidth() const;            // m : largeur moyenne des plages
     Bounds bounds() const;               // rectangle utile (terre et un peu de mer)
+    // Carte : comme coastDistance, mais sans les rivières (mer et lacs seulement).
+    float seaCoastDistance(float x, float z) const;
 
     // Eau : mer et lacs, chacun à son niveau. waterBodyAt : étendue d'eau la
     // plus proche (celle où l'on est, dans l'eau) ; waterLevelAt : son niveau.
@@ -200,8 +214,9 @@ public:
 
     // Rivières (carte, rivers.bin) : de l'eau comme la mer pour tout ce qui
     // lit coastDistance (sol, joueur, objets), lit creusé dans le relief,
-    // niveau propre (waterLevelAt). À charger après loadMap.
-    bool loadRivers(const std::string& file, const RiverSettings& settings);
+    // niveau propre (waterLevelAt). À charger après loadMap et setRoads :
+    // elles contournent les routes et ces lieux.
+    bool loadRivers(const std::string& file, const RiverSettings& settings, const std::vector<PlaceArea>& places);
     const RiverNetwork* rivers() const { return rivers_.get(); }
 
     // Ponts : là où une route traverse une rivière (après setRoads,
@@ -216,6 +231,9 @@ public:
     void setPlaces(std::vector<PlaceArea> places);
     const std::vector<PlaceArea>& places() const;
     float placeClearing(float x, float z) const;
+    // Sol pavé (rues et place d'une capitale) : dans la ville, là où
+    // passe une rue (pathAt).
+    bool pavedAt(float x, float z) const;
     float maxHeight() const;
 
     float radius() const { return radius_; }   // île de test
@@ -237,7 +255,8 @@ private:
         size_t cellAt(float x, float z) const;   // case qui contient le point (bornée)
     };
     float mapHeight(float x, float z) const;
-    Ground mapGround(float x, float z, float coast, int biome) const;
+    static bool onDeck(const std::vector<Bridge>& bridges, float x, float z, float* deckY);
+    Ground mapGround(float x, float z, float coast, int biome, float ragged = 0.0f) const;
     int mapBody(float x, float z) const;
 
     std::shared_ptr<const MapGrid> map_;
@@ -247,7 +266,6 @@ private:
     std::shared_ptr<const RoadNetwork> roads_;
     std::shared_ptr<const RiverNetwork> rivers_;
     std::shared_ptr<const std::vector<Bridge>> bridges_;
-    float seaCoastDistance(float x, float z) const;   // carte : mer et lacs seulement
     float carveRivers(float x, float z, float height) const;
     // Lieux rangés dans une grille de cases de 128 m (chaque lieu dans les
     // cases que touche son disque), partagée entre les copies de l'île.

@@ -20,7 +20,6 @@ std::string trim(const std::string& s) {
 bool IniFile::load(const std::string& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file) return false;
-    path_ = path;
     values_.clear();
 
     std::string line;
@@ -47,6 +46,14 @@ bool IniFile::load(const std::string& path) {
         values_[section][key] = value;
     }
     return true;
+}
+
+std::vector<std::string> IniFile::sections(const std::string& prefix) const {
+    std::vector<std::string> names;
+    for (const auto& [name, keys] : values_) {
+        if (name.rfind(prefix, 0) == 0) names.push_back(name);
+    }
+    return names;
 }
 
 bool IniFile::has(const std::string& section, const std::string& key) const {
@@ -86,6 +93,22 @@ int IniFile::numbers(const std::string& section, const std::string& key, float* 
         out[count++] = v;
     }
     return count;
+}
+
+std::vector<std::string> splitWords(const std::string& s) {
+    std::istringstream in(s);
+    std::vector<std::string> out;
+    for (std::string word; in >> word;) out.push_back(word);
+    return out;
+}
+
+std::vector<std::string> splitBars(const std::string& s) {
+    std::istringstream in(s);
+    std::vector<std::string> out;
+    for (std::string part; std::getline(in, part, '|');) {
+        if (const std::string t = trim(part); !t.empty()) out.push_back(t);
+    }
+    return out;
 }
 
 }  // namespace core

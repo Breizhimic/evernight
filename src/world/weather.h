@@ -50,7 +50,6 @@ public:
     WeatherKind target() const { return target_; }
     float transitionProgress() const { return inTransition_ ? progress_ : 1.0f; }
     bool inTransition() const { return inTransition_; }
-    float timeLeft() const { return timeLeft_; }
 
     static const char* name(WeatherKind kind);   // nom affiché (sans accents)
     static bool fromName(const std::string& name, WeatherKind& kind);

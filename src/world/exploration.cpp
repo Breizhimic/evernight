@@ -108,6 +108,7 @@ bool Exploration::save(const std::string& path) const {
     out.write(reinterpret_cast<const char*>(&bounds_.x0), 4);
     out.write(reinterpret_cast<const char*>(&bounds_.z0), 4);
     out.write(reinterpret_cast<const char*>(cells_.data()), static_cast<std::streamsize>(cells_.size()));
+    out.close();
     return static_cast<bool>(out);
 }
 

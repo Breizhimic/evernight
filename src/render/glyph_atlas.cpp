@@ -7,8 +7,9 @@ namespace render {
 
 namespace {
 
-// Taille de rendu de la police : une ligne de texte fait 48 px de haut, ce qui
-// laisse de la marge dans une case de 64 px (le SDF ajoute 4 px de bordure).
+// Taille de rendu de la police : une ligne de texte fait 48 px de haut ; avec
+// les 8 px de bordure du SDF de chaque côté (FONT_SDF_CHAR_PADDING,
+// CMakeLists.txt), elle remplit juste une case de 64 px.
 constexpr int kFontSize = GlyphAtlas::kCellSize * 3 / 4;
 
 // Copie l'image SDF d'un glyphe au centre de sa case (rognée si trop grande).

@@ -21,6 +21,9 @@ uniform float sdfPerTexel;
 uniform float softEdges;
 uniform float ramp[32];           // rampe de tons : cases d'atlas (-1 = vide)
 uniform float rampCount;
+// Feuillages : symboles de chaque côté d'un conifère (gauche, milieu, droite),
+// rangés après la rampe ; ton codé par tree_fill.fs. 0 : pas de conifères.
+uniform float needles;
 uniform float backgroundScale;    // fond entre les lettres = couleur des lettres x ceci
 uniform float bold;               // épaississement des traits (seuil SDF abaissé)
 
@@ -52,8 +55,18 @@ void main() {
     vec4 c = texture(sceneColor, samplePx / screenSize);
     // Petite variation par case : deux cases de même ton ne prennent pas
     // toujours la même lettre (texture de texte, pas de motif régulier).
-    float tone = clamp(c.a + (hash12(cellId) - 0.5) * 0.28, 0.0, 0.999);
-    float glyph = ramp[int(tone * rampCount)];
+    float tone = c.a, first = 0.0, count = rampCount;
+    if (needles > 0.5) {
+        tone = 2.0 * c.a;
+        if (c.a >= 0.5) {
+            float side = min(floor((c.a - 0.5) * 6.0), 2.0);
+            tone = (c.a - 0.5) * 6.0 - side;
+            first = rampCount + side * needles;
+            count = needles;
+        }
+    }
+    tone = clamp(tone + (hash12(cellId) - 0.5) * 0.28, 0.0, 0.999);
+    float glyph = ramp[int(first + tone * count)];
 
     float ink = 0.0;
     if (glyph >= 0.0) {

@@ -118,7 +118,8 @@ bool SaveGame::write(const std::string& path) const {
         out << "position = " << boatX << " " << boatZ << "\n";
         out << "heading = " << boatHeading << "\n\n";
         out << "[world]\n";
-        out << "weather = \"" << weather << "\"\n\n";
+        out << "weather = \"" << weather << "\"\n";
+        out << "hour = " << hour << "\n\n";
         out << "[pickups]\n";
         out << "# Fiches séparées par « | ». Sac de butin : « x z secondes or id nombre... »\n";
         out << "# (secondes avant qu'il disparaisse). Coffre ouvert : « graine-du-camp\n";
@@ -138,7 +139,26 @@ bool SaveGame::write(const std::string& path) const {
         out << "# par « | ». Les autres ont leur stock de départ.\n";
         out << "stock =";
         for (size_t i = 0; i < merchants.size(); ++i) out << (i > 0 ? " | " : " ") << merchants[i].seed << " " << encodeContents(merchants[i].what);
+        out << "\n\n";
+        out << "[quests]\n";
+        out << "# En cours, séparées par « | » : « sorte donneur(m marchand, g garde)\n";
+        out << "# graine-du-donneur graine-de-la-cible fait total or objet à-rapporter\n# chapitre-de-l'histoire (-1 : quête ordinaire) suivie (0, 1) ».\n";
+        out << "# rest : donneurs au repos, « graine temps-de-jeu » (s) jusqu'à leur prochain travail.\n";
+        out << "# story : chapitre de l'histoire principale où l'on en est (0 : le premier).\n";
+        out << "done = " << questsDone << "\n";
+        out << "story = " << storyChapter << "\n";
+        out << "active =";
+        for (size_t i = 0; i < quests.size(); ++i) out << (i > 0 ? " | " : " ") << quests[i];
         out << "\n";
+        out << "rest =";
+        for (const auto& [giver, until] : questRest) out << " " << giver << " " << until;
+        out << "\n\n";
+        out << "[codex]\n";
+        out << "# Entrées du codex connues (assets/data/lore.ini).\n";
+        out << "known =";
+        for (const std::string& id : codex) out << " " << id;
+        out << "\n";
+        out.close();   // vide le tampon : un disque plein se voit ici, avant de remplacer l'ancienne
         if (!out) return false;
     }
     fs::rename(temp, path, ignored);
@@ -183,6 +203,7 @@ bool SaveGame::read(const std::string& path) {
     }
     boatHeading = ini.number("boat", "heading", 0.0f);
     weather = ini.text("world", "weather", "");
+    hour = ini.number("world", "hour", -1.0f);
     for (const std::string& r : records(ini.text("pickups", "loot", ""))) {
         std::istringstream in(r);
         Loot l;
@@ -214,18 +235,34 @@ bool SaveGame::read(const std::string& path) {
         if (!(in >> seed)) continue;
         merchants.push_back(Stock{static_cast<std::uint32_t>(seed), decodeContents(in)});
     }
+    questsDone = static_cast<int>(ini.number("quests", "done", 0.0f));
+    storyChapter = static_cast<int>(ini.number("quests", "story", 0.0f));
+    quests = records(ini.text("quests", "active", ""));
+    {
+        std::istringstream in(ini.text("quests", "rest", ""));
+        unsigned long long giver = 0;
+        float until = 0.0f;
+        while (in >> giver >> until) questRest.emplace_back(static_cast<std::uint32_t>(giver), until);
+    }
+    {
+        std::istringstream in(ini.text("codex", "known", ""));
+        for (std::string id; in >> id;) codex.push_back(id);
+    }
     return true;
 }
 
 std::string saveSlotPath(int slot) {
+    if (slot < 0) return savePath("partie_neuve.ini");
     return savePath(slot <= 0 ? std::string("partie_auto.ini") : "partie_" + std::to_string(slot) + ".ini");
 }
 
 std::string saveExplorationPath(int slot) {
+    if (slot < 0) return savePath("partie_neuve_explored.bin");
     return savePath(slot <= 0 ? std::string("partie_auto_explored.bin") : "partie_" + std::to_string(slot) + "_explored.bin");
 }
 
 std::string saveSlotName(int slot) {
+    if (slot < 0) return "Partie neuve";
     return slot <= 0 ? std::string("Sauvegarde automatique") : "Partie " + std::to_string(slot);
 }
 

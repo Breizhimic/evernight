@@ -4,7 +4,7 @@ namespace core {
 
 // Vie, mana, endurance du joueur.
 //  - Vie : baisse sous les coups des ennemis ; les objets la rendent.
-//  - Mana : servira aux capacités ; se recharge lentement.
+//  - Mana : dépensée par la cloche à main ; se recharge lentement.
 //  - Endurance : se vide pendant un effort (courir, nager vite, galoper,
 //    ramer fort), se recharge au repos après une courte pause ; à zéro, on
 //    est essoufflé : plus de course jusqu'à en avoir récupéré un tiers.
@@ -21,7 +21,7 @@ struct Vitals {
             rest_ = 0.0f;
         } else {
             rest_ += dt;
-            if (rest_ > 0.8f) stamina += 14.0f * dt;   // m/s de récupération après une pause
+            if (rest_ > 0.8f) stamina += 14.0f * dt;   // points par seconde, après une pause
         }
         if (stamina <= 0.0f) {
             stamina = 0.0f;

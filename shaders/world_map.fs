@@ -10,7 +10,6 @@
 //      (mini-carte).
 
 in vec2 fragTexCoord;
-in vec4 fragColor;
 
 uniform sampler2D texture0;    // mode 1 : contenu (image cachée)
 uniform sampler2D colorMap;    // rgb : couleur de la zone ; a : hauteur / heightScale
@@ -26,7 +25,6 @@ uniform float circle;          // 1 : mini-carte ronde
 uniform float heightScale;     // m pour alpha = 1
 uniform vec2 texel;            // 1 / taille de colorMap
 uniform float cellSize;        // m par case de colorMap
-uniform float time;
 uniform float darkness;        // 0 : carte claire ; 1 : carte de nuit ([map] darkness)
 uniform sampler2D forestMap;   // densité des forêts (même rectangle que colorMap)
 uniform float hasForest;
@@ -70,7 +68,7 @@ vec3 paintedMap(vec2 world, vec2 m) {
         // Eau : claire près du bord, sombre au large, reflets légers.
         float depth = smoothstep(0.0, 160.0, coast);
         col = mix(vec3(0.42, 0.58, 0.66), vec3(0.16, 0.27, 0.40), depth);
-        col *= 0.96 + 0.08 * noise(world * 0.02 + vec2(time * 0.05, 0.0));
+        col *= 0.96 + 0.08 * noise(world * 0.02);
     } else {
         // Terre : couleur de la zone, relief ombré (lumière du nord-ouest,
         // relief exagéré), courbes de niveau tous les 5 m (plus marquées
@@ -84,7 +82,9 @@ vec3 paintedMap(vec2 world, vec2 m) {
         float ci = h / 5.0;
         float fw = fwidth(ci);
         float d = abs(fract(ci + 0.5) - 0.5) / max(fw, 1e-4);
-        float line = (1.0 - smoothstep(0.5, 1.3, d)) * (1.0 - smoothstep(0.25, 0.6, fw));
+        // Pas de courbe à 0 m : elle couvrirait les plaines côtières entières
+        // (hauteur arrondie à 0) d'une tache sombre au bord en escalier.
+        float line = (1.0 - smoothstep(0.5, 1.3, d)) * (1.0 - smoothstep(0.25, 0.6, fw)) * step(0.5, ci);
         bool major = abs(mod(floor(ci + 0.5), 4.0)) < 0.5;
         col *= 1.0 - line * (major ? 0.28 : 0.14);
         // Forêts : plus sombres, d'un vert plus froid, tachetées de houppiers
@@ -104,11 +104,37 @@ vec3 paintedMap(vec2 world, vec2 m) {
     return nightGrade(col);
 }
 
+// Grande carte vue de près : un houppier par case de 3,2 m, serrés là où la
+// forêt est dense, rares ailleurs. Mêmes couleurs que les vrais arbres de la
+// mini-carte (WorldMap::drawOverlays).
+vec3 crowns(vec3 col, vec2 world) {
+    const float kCell = 3.2;
+    float shade = 1.0 - 0.5 * darkness;
+    vec3 tint = vec3(0.92, 0.97, 1.0) * shade, dark = vec3(30.0, 52.0, 32.0) / 255.0 * tint, light = vec3(52.0, 84.0, 50.0) / 255.0 * tint;
+    vec2 cell = floor(world / kCell);
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            vec2 c = cell + vec2(i, j);
+            vec2 at = (c + 0.15 + 0.7 * vec2(hash(c + 7.3), hash(c + 19.1))) * kCell;
+            vec2 m = (at - mapRect.xy) / mapRect.zw;
+            if (texture(coastMap, m).r > -1.0) continue;
+            if (hash(c + 3.7) > mix(0.04, 0.9, smoothstep(0.15, 0.5, texture(forestMap, m).r))) continue;
+            float r = mix(1.1, 2.8, hash(c + 11.9));
+            float px = 0.5 * mpp;
+            col = mix(col, dark, 0.92 * (1.0 - smoothstep(r - px, r + px, distance(world, at))));
+            col = mix(col, light, 0.92 * (1.0 - smoothstep(0.6 * r - px, 0.6 * r + px, distance(world, at - 0.25 * r))) * step(3.0 * mpp, r));
+        }
+    }
+    return col;
+}
+
 void main() {
     if (mode == 0) {
         vec2 world = viewRect.xy + fragTexCoord * viewRect.zw;
         vec2 m = (world - mapRect.xy) / mapRect.zw;
-        finalColor = vec4(paintedMap(world, m), 1.0);
+        vec3 col = paintedMap(world, m);
+        if (circle < 0.5 && hasForest > 0.5 && mpp < 1.6) col = crowns(col, world);
+        finalColor = vec4(col, 1.0);
         return;
     }
 

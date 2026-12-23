@@ -19,6 +19,10 @@ uniform vec4 pointLight;     // pass 1 : xyz = position, w = rayon (m)
 
 out float strength;
 
+// Pass 0 : ombre la plus longue (m), = kLongestShadow de shadow_map.cpp. Au
+// crépuscule, un arbre à 100 m de l'écran l'assombrirait encore.
+const float LONGEST = 30.0;
+
 void main() {
     vec3 p = vertexPosition;
     vec3 q;
@@ -29,10 +33,12 @@ void main() {
         // Rayon parallèle : on descend de (p.y - sol) le long de la
         // direction de la lune (lune basse = ombre longue).
         vec2 dir = lightDir.xz / max(lightDir.y, 0.2) * shadowLength;
-        q = vec3(p.x, 0.0, p.z) - vec3(dir.x, 0.0, dir.y) * max(p.y - ground, 0.0);
+        float highest = LONGEST / max(length(dir), 0.01), h = max(p.y - ground, 0.0);
+        q = vec3(p.x, 0.0, p.z) - vec3(dir.x, 0.0, dir.y) * min(h, highest);
         ground = terrainHeight(q.xz);
-        q = vec3(p.x, 0.0, p.z) - vec3(dir.x, 0.0, dir.y) * max(p.y - ground, 0.0);
-        strength = 1.0;
+        h = max(p.y - ground, 0.0);
+        q = vec3(p.x, 0.0, p.z) - vec3(dir.x, 0.0, dir.y) * min(h, highest);
+        strength = 1.0 - smoothstep(0.5 * highest, highest, h);   // elle s'efface vers le bout
     } else {
         // Rayon issu de la lumière, passant par p, jusqu'au sol. Un point
         // plus haut que la lumière n'a pas d'ombre au sol : on borne

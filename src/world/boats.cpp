@@ -1,5 +1,6 @@
 #include "world/boats.h"
 
+#include "world/angles.h"
 #include "world/island.h"
 #include "world/noise.h"
 
@@ -10,16 +11,6 @@
 namespace world {
 
 namespace {
-
-constexpr float kPi = 3.14159265f;
-
-float angleDelta(float from, float to) {
-    float d = std::fmod(to - from + kPi, 2.0f * kPi);
-    if (d < 0.0f) d += 2.0f * kPi;
-    return d - kPi;
-}
-
-float smoothFactor(float rate, float dt) { return 1.0f - std::exp(-rate * dt); }
 
 // Gradient de la distance à la côte (vers le large), normé ; false si plat.
 bool coastGradient(const Island& island, float x, float z, float& gx, float& gz) {

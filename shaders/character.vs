@@ -20,6 +20,7 @@ uniform mat4 boneMatrices[64];
 uniform float skinned;
 
 out vec2 fragTexCoord;
+out vec3 fragRest;            // place sur le corps au repos (unités du modèle)
 out vec3 fragNormal;
 out vec3 fragPosition;
 
@@ -37,6 +38,7 @@ void main() {
         normal = mat3(skin) * normal;   // os sans déformation : rotation x échelle uniforme
     }
     fragTexCoord = vertexTexCoord;
+    fragRest = vertexPosition;
     fragNormal = normalize(vec3(matNormal * vec4(normal, 0.0)));
     fragPosition = vec3(matModel * position);
     gl_Position = mvp * position;

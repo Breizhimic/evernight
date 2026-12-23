@@ -19,6 +19,8 @@ struct BoatSettings {
     float speed = 3.0f;            // m/s en ramant
     float fastSpeed = 4.2f;        // m/s avec la touche de course
     float turnRate = 1.1f;         // rad/s
+    float ferryBase = 10.0f;       // or : traversée chez un passeur, plus...
+    float ferryPerKm = 3.0f;       // ... tant par km à vol d'oiseau
 };
 
 // Barque : sur l'eau, à la position (x, z), cap `heading` (0 = vers +z,
@@ -42,7 +44,6 @@ struct Boat {
 class BoatFleet {
 public:
     void place(const Island& island, const std::vector<Place>& places, const BoatSettings& settings);
-    void clear() { boats_.clear(); }
 
     std::vector<Boat>& boats() { return boats_; }
     const std::vector<Boat>& boats() const { return boats_; }
@@ -62,7 +63,6 @@ public:
     // tombe à l'eau à côté de la barque, dans x, z).
     bool landingSpot(const Boat& boat, const Island& island, float wadeDistance, float& x, float& z) const;
 
-    const BoatSettings& settings() const { return settings_; }
 
 private:
     bool afloat(const Island& island, float x, float z, float heading) const;

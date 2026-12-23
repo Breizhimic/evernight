@@ -23,6 +23,12 @@ Vector3 chunkCenter(int cx, int cz) {
     return Vector3{(static_cast<float>(cx) + 0.5f) * s, 0.0f, (static_cast<float>(cz) + 0.5f) * s};
 }
 
+// Libère le maillage et le refait (geo vide : aucun).
+void replaceMesh(Mesh& mesh, const PropGeometry& geo) {
+    if (mesh.vertexCount > 0) UnloadMesh(mesh);
+    mesh = geo.positions.empty() ? Mesh{} : uploadPropMesh(geo);
+}
+
 }  // namespace
 
 GroundChunks::GroundChunks() {
@@ -59,16 +65,7 @@ void GroundChunks::Chunk::release() {
     upright.unload();
     moss.unload();
     trees.unload();
-    if (stone.vertexCount > 0) UnloadMesh(stone);
-    stone = Mesh{};
-    if (treeShadow.vertexCount > 0) UnloadMesh(treeShadow);
-    treeShadow = Mesh{};
-    if (underlay.vertexCount > 0) UnloadMesh(underlay);
-    underlay = Mesh{};
-    if (cliff.vertexCount > 0) UnloadMesh(cliff);
-    cliff = Mesh{};
-    if (treeFill.vertexCount > 0) UnloadMesh(treeFill);
-    treeFill = Mesh{};
+    for (Mesh* mesh : {&stone, &treeShadow, &underlay, &cliff, &treeFill}) replaceMesh(*mesh, PropGeometry{});
 }
 
 void GroundChunks::unload() {
@@ -88,7 +85,7 @@ int GroundChunks::desiredLod(float distance, int currentLod) const {
     return -1;
 }
 
-bool GroundChunks::visible(int cx, int cz, const Camera3D& camera, float maxDistance, const Chunk& chunk) const {
+bool GroundChunks::visible(int cx, int cz, const Camera3D& camera, float maxDistance, const Chunk& chunk, Vector2 cast) const {
     const Vector3 c = chunkCenter(cx, cz);
     const float radius = kChunkSize * 0.75f;   // demi-diagonale arrondie
     const Vector2 toChunk{c.x - camera.position.x, c.z - camera.position.z};
@@ -100,12 +97,14 @@ bool GroundChunks::visible(int cx, int cz, const Camera3D& camera, float maxDist
         // visible si l'intervalle qu'elle occupe à l'écran croise l'écran.
         const float halfH = 0.5f * camera.fovy;
         const float halfW = halfH * static_cast<float>(GetScreenWidth()) / static_cast<float>(std::max(GetScreenHeight(), 1));
-        if (std::fabs(c.x - camera.target.x) >= halfW + radius) return false;
+        // (de côté : une couronne large ou une longue maison dépasse de sa zone)
+        const float dx = c.x - camera.target.x, side = halfW + std::max(chunk.reach, kChunkSize);
+        if (dx + std::max(cast.x, 0.0f) <= -side || dx + std::min(cast.x, 0.0f) >= side) return false;
         const float dz = c.z - camera.target.z;
         const float k = settings.heightScale;
-        const float low = -dz + k * (chunk.minY - settings.viewCenterY);
-        const float high = -dz + k * (chunk.maxY - settings.viewCenterY);
-        return high > -(halfH + radius) && low < halfH + radius;
+        const float low = -dz - std::max(cast.y, 0.0f) + k * (chunk.minY - settings.viewCenterY);
+        const float high = -dz - std::min(cast.y, 0.0f) + k * (chunk.maxY - settings.viewCenterY);
+        return high > -(halfH + chunk.reach) && low < halfH + chunk.reach;
     }
     if (camera.projection == CAMERA_ORTHOGRAPHIC) {
         // Vue orthographique : l'écran montre un rectangle de monde autour
@@ -143,6 +142,13 @@ void GroundChunks::update(const Camera3D& camera, bool wait) {
     const int cz0 = static_cast<int>(std::floor(std::max(camera.position.z - reach, b.z0) / kChunkSize));
     const int cz1 = static_cast<int>(std::floor(std::min(camera.position.z + reach, b.z1) / kChunkSize));
 
+    // Vue 2D : ce qui est à l'écran (et 6 m autour : le temps de le refaire
+    // avant d'y entrer) prend le niveau du zoom, le même partout ; avec la
+    // distance de chaque zone, un bord droit traverserait l'écran.
+    const bool flatView = camera.projection == CAMERA_ORTHOGRAPHIC;
+    Camera3D screen = camera;
+    screen.fovy += 12.0f;
+
     std::vector<Job> newJobs;
     std::unordered_map<std::uint64_t, bool> wanted;
     for (int cz = cz0; cz <= cz1; ++cz) {
@@ -152,26 +158,36 @@ void GroundChunks::update(const Camera3D& camera, bool wait) {
             const std::uint64_t k = key(cx, cz);
             const auto it = chunks_.find(k);
             const int current = it == chunks_.end() ? -1 : it->second.lod;
-            const int lod = desiredLod(distance, current);
+            int lod = desiredLod(distance, current);
+            // Vue 2D : la hauteur de la caméra ne compte pas pour garder une zone
+            // (de très haut, les côtés d'un écran large seraient vides).
+            if (lod < 0 && flatView && desiredLod(std::hypot(center.x - camera.position.x, center.z - camera.position.z), current) >= 0) lod = 2;
             if (lod < 0) continue;
             wanted[k] = true;
             const bool created = chunks_.find(k) == chunks_.end();
             Chunk& chunk = chunks_[k];
             if (created) {
                 // Hauteurs couvertes par la zone (vue 2D) : sol en 9 points
-                // (marge pour les bosses), + 9 m pour les arbres et colonnes.
+                // (marge pour les bosses), + 17 m pour les arbres et clochers.
+                const float x0 = static_cast<float>(cx) * kChunkSize, z0 = static_cast<float>(cz) * kChunkSize;
                 float lo = 1e9f, hi = -1e9f;
                 for (int sz = 0; sz <= 2; ++sz) {
                     for (int sx = 0; sx <= 2; ++sx) {
-                        const float h = island.heightAt(static_cast<float>(cx) * kChunkSize + sx * kChunkSize * 0.5f,
-                                                        static_cast<float>(cz) * kChunkSize + sz * kChunkSize * 0.5f);
+                        const float h = island.heightAt(x0 + sx * kChunkSize * 0.5f, z0 + sz * kChunkSize * 0.5f);
                         lo = std::min(lo, h);
                         hi = std::max(hi, h);
                     }
                 }
                 chunk.minY = lo - 3.0f;
-                chunk.maxY = hi + 3.0f + 9.0f;
+                chunk.maxY = hi + 3.0f + 17.0f;
+                // Un pont entier est dessiné par la zone de son milieu.
+                for (const world::Bridge& br : island.bridges()) {
+                    const float mx = 0.5f * (br.ax + br.bx) - x0, mz = 0.5f * (br.az + br.bz) - z0;
+                    if (mx < 0.0f || mx >= kChunkSize || mz < 0.0f || mz >= kChunkSize) continue;
+                    chunk.reach = std::max(chunk.reach, 0.5f * (kChunkSize + br.length()) + br.halfWidth);
+                }
             }
+            if (flatView && visible(cx, cz, screen, settings.maxDistance, chunk)) lod = desiredLod(camera.position.y, -1);   // -1 : sans la marge, qui dépend de la zone
             if (chunk.lod == lod || chunk.requestedLod == lod) continue;
             chunk.requestedLod = lod;
             newJobs.push_back(Job{cx, cz, lod, generation_, distance, context_});
@@ -233,17 +249,12 @@ void GroundChunks::applyResults(size_t glyphBudget) {
         chunk.flat.upload(r.glyphs.flat);
         chunk.upright.upload(r.glyphs.upright);
         chunk.moss.upload(r.glyphs.moss);
-        if (chunk.stone.vertexCount > 0) UnloadMesh(chunk.stone);
-        chunk.stone = r.glyphs.stone.positions.empty() ? Mesh{} : uploadPropMesh(r.glyphs.stone);
         chunk.trees.upload(r.glyphs.trees);
-        if (chunk.treeShadow.vertexCount > 0) UnloadMesh(chunk.treeShadow);
-        chunk.treeShadow = r.glyphs.treeShadow.positions.empty() ? Mesh{} : uploadPropMesh(r.glyphs.treeShadow);
-        if (chunk.underlay.vertexCount > 0) UnloadMesh(chunk.underlay);
-        chunk.underlay = r.glyphs.underlay.positions.empty() ? Mesh{} : uploadPropMesh(r.glyphs.underlay);
-        if (chunk.cliff.vertexCount > 0) UnloadMesh(chunk.cliff);
-        chunk.cliff = r.glyphs.cliff.positions.empty() ? Mesh{} : uploadPropMesh(r.glyphs.cliff);
-        if (chunk.treeFill.vertexCount > 0) UnloadMesh(chunk.treeFill);
-        chunk.treeFill = r.glyphs.treeFill.positions.empty() ? Mesh{} : uploadPropMesh(r.glyphs.treeFill);
+        replaceMesh(chunk.stone, r.glyphs.stone);
+        replaceMesh(chunk.treeShadow, r.glyphs.treeShadow);
+        replaceMesh(chunk.underlay, r.glyphs.underlay);
+        replaceMesh(chunk.cliff, r.glyphs.cliff);
+        replaceMesh(chunk.treeFill, r.glyphs.treeFill);
         chunk.lod = r.lod;
         chunk.requestedLod = -1;
     }
@@ -272,50 +283,39 @@ void GroundChunks::workerLoop() {
     }
 }
 
-void GroundChunks::drawFlat(const GlyphRenderer& renderer, const GlyphAtlas& atlas, const Camera3D& camera,
-                            float time) const {
+template <class F>
+void GroundChunks::forEachVisible(const Camera3D& camera, bool reflection, F&& fn, Vector2 cast) const {
+    const float limit = reflection ? settings.reflectionDistance : settings.maxDistance;
     for (const auto& [k, chunk] : chunks_) {
-        if (chunk.flat.count() == 0) continue;
         const int cx = static_cast<int>(static_cast<std::int32_t>(k >> 32));
         const int cz = static_cast<int>(static_cast<std::int32_t>(k & 0xffffffffU));
-        if (!visible(cx, cz, camera, settings.maxDistance, chunk)) continue;
-        renderer.draw(chunk.flat, atlas, time);
+        if (visible(cx, cz, camera, limit, chunk, cast)) fn(chunk);
     }
+}
+
+void GroundChunks::drawFlat(const GlyphRenderer& renderer, const GlyphAtlas& atlas, const Camera3D& camera,
+                            float time) const {
+    forEachVisible(camera, false, [&](const Chunk& chunk) { renderer.draw(chunk.flat, atlas, time); });
 }
 
 void GroundChunks::drawUpright(const GlyphRenderer& renderer, const GlyphAtlas& atlas, const Camera3D& camera,
                                float time, bool reflection) const {
-    const float limit = reflection ? settings.reflectionDistance : settings.maxDistance;
-    for (const auto& [k, chunk] : chunks_) {
-        if (chunk.upright.count() == 0) continue;
-        const int cx = static_cast<int>(static_cast<std::int32_t>(k >> 32));
-        const int cz = static_cast<int>(static_cast<std::int32_t>(k & 0xffffffffU));
-        if (!visible(cx, cz, camera, limit, chunk)) continue;
-        renderer.draw(chunk.upright, atlas, time);
-    }
+    forEachVisible(camera, reflection, [&](const Chunk& chunk) { renderer.draw(chunk.upright, atlas, time); });
 }
 
 void GroundChunks::drawStone(const StoneRenderer& renderer, const GlyphAtlas& atlas, const Camera3D& camera,
                              bool reflection) const {
-    const float limit = reflection ? settings.reflectionDistance : settings.maxDistance;
-    for (const auto& [k, chunk] : chunks_) {
-        if (chunk.stone.vertexCount == 0 && chunk.cliff.vertexCount == 0) continue;
-        const int cx = static_cast<int>(static_cast<std::int32_t>(k >> 32));
-        const int cz = static_cast<int>(static_cast<std::int32_t>(k & 0xffffffffU));
-        if (!visible(cx, cz, camera, limit, chunk)) continue;
-        if (chunk.stone.vertexCount > 0) renderer.draw(chunk.stone, atlas);
-        if (chunk.cliff.vertexCount > 0) renderer.draw(chunk.cliff, atlas);
-    }
+    forEachVisible(camera, reflection, [&](const Chunk& chunk) {
+        renderer.draw(chunk.stone, atlas);
+        renderer.draw(chunk.cliff, atlas);
+    });
 }
 
-void GroundChunks::forEachStone(const Camera3D& camera, const std::function<void(const Mesh&)>& fn) const {
-    for (const auto& [k, chunk] : chunks_) {
-        const int cx = static_cast<int>(static_cast<std::int32_t>(k >> 32));
-        const int cz = static_cast<int>(static_cast<std::int32_t>(k & 0xffffffffU));
-        if (!visible(cx, cz, camera, settings.maxDistance, chunk)) continue;
+void GroundChunks::forEachStone(const Camera3D& camera, Vector2 cast, const std::function<void(const Mesh&)>& fn) const {
+    forEachVisible(camera, false, [&](const Chunk& chunk) {
         if (chunk.stone.vertexCount > 0) fn(chunk.stone);
         if (chunk.treeShadow.vertexCount > 0) fn(chunk.treeShadow);
-    }
+    }, cast);
 }
 
 void GroundChunks::drawUnderlay(const Camera3D& camera, Color color) const {
@@ -325,13 +325,9 @@ void GroundChunks::drawUnderlay(const Camera3D& camera, Color color) const {
     // Matériau simple (shader par défaut) : couleur unie, sans lumière.
     static Material material = LoadMaterialDefault();
     material.maps[MATERIAL_MAP_DIFFUSE].color = color;
-    for (const auto& [k, chunk] : chunks_) {
-        if (chunk.underlay.vertexCount == 0) continue;
-        const int cx = static_cast<int>(static_cast<std::int32_t>(k >> 32));
-        const int cz = static_cast<int>(static_cast<std::int32_t>(k & 0xffffffffU));
-        if (!visible(cx, cz, camera, settings.maxDistance, chunk)) continue;
-        DrawMesh(chunk.underlay, material, MatrixIdentity());
-    }
+    forEachVisible(camera, false, [&](const Chunk& chunk) {
+        if (chunk.underlay.vertexCount > 0) DrawMesh(chunk.underlay, material, MatrixIdentity());
+    });
 }
 
 void GroundChunks::drawTreeFill(const Camera3D& camera, const Shader& shader) const {
@@ -340,49 +336,25 @@ void GroundChunks::drawTreeFill(const Camera3D& camera, const Shader& shader) co
     material.shader = shader.id != 0 ? shader : defaultShader;
     material.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
     rlDisableBackfaceCulling();   // triangles aplatis : les deux faces
-    for (const auto& [k, chunk] : chunks_) {
-        if (chunk.treeFill.vertexCount == 0) continue;
-        const int cx = static_cast<int>(static_cast<std::int32_t>(k >> 32));
-        const int cz = static_cast<int>(static_cast<std::int32_t>(k & 0xffffffffU));
-        if (!visible(cx, cz, camera, settings.maxDistance, chunk)) continue;
-        DrawMesh(chunk.treeFill, material, MatrixIdentity());
-    }
+    forEachVisible(camera, false, [&](const Chunk& chunk) {
+        if (chunk.treeFill.vertexCount > 0) DrawMesh(chunk.treeFill, material, MatrixIdentity());
+    });
     rlEnableBackfaceCulling();
 }
 
 void GroundChunks::drawTrees(const GlyphRenderer& renderer, const GlyphAtlas& atlas, const Camera3D& camera,
                              float time, bool reflection) const {
-    const float limit = reflection ? settings.reflectionDistance : settings.maxDistance;
-    for (const auto& [k, chunk] : chunks_) {
-        if (chunk.trees.count() == 0) continue;
-        const int cx = static_cast<int>(static_cast<std::int32_t>(k >> 32));
-        const int cz = static_cast<int>(static_cast<std::int32_t>(k & 0xffffffffU));
-        if (!visible(cx, cz, camera, limit, chunk)) continue;
-        renderer.draw(chunk.trees, atlas, time);
-    }
+    forEachVisible(camera, reflection, [&](const Chunk& chunk) { renderer.draw(chunk.trees, atlas, time); });
 }
 
 void GroundChunks::drawMoss(const GlyphRenderer& renderer, const GlyphAtlas& atlas, const Camera3D& camera,
                             float time, bool reflection) const {
-    const float limit = reflection ? settings.reflectionDistance : settings.maxDistance;
-    for (const auto& [k, chunk] : chunks_) {
-        if (chunk.moss.count() == 0) continue;
-        const int cx = static_cast<int>(static_cast<std::int32_t>(k >> 32));
-        const int cz = static_cast<int>(static_cast<std::int32_t>(k & 0xffffffffU));
-        if (!visible(cx, cz, camera, limit, chunk)) continue;
-        renderer.draw(chunk.moss, atlas, time);
-    }
+    forEachVisible(camera, reflection, [&](const Chunk& chunk) { renderer.draw(chunk.moss, atlas, time); });
 }
 
 int GroundChunks::mossCount() const {
     int total = 0;
     for (const auto& [k, chunk] : chunks_) total += chunk.moss.count();
-    return total;
-}
-
-int GroundChunks::stoneTriangles() const {
-    int total = 0;
-    for (const auto& [k, chunk] : chunks_) total += chunk.stone.triangleCount;
     return total;
 }
 

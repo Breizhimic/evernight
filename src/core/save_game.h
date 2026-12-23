@@ -40,6 +40,7 @@ struct SaveGame {
     float boatX = 0.0f, boatZ = 0.0f, boatHeading = 0.0f;
 
     std::string weather;        // temps qu'il fait (nom de world::Weather)
+    float hour = -1.0f;         // heure du jour (0 à 24) ; -1 : partie d'avant l'heure
 
     // Ce qui a changé dans le monde (le reste est recréé à l'identique) :
     // sacs de butin au sol, touffes d'herbe cueillies, coffres ouverts (ce
@@ -65,13 +66,24 @@ struct SaveGame {
     std::vector<std::pair<std::uint32_t, float>> herbs;   // touffe cueillie (graine), s avant qu'elle repousse
     std::vector<Chest> chests;
     std::vector<Stock> merchants;
+    // Quêtes en cours (une fiche par quête, core::QuestBook::encode) et
+    // nombre de quêtes terminées. Absentes des parties d'avant les quêtes.
+    std::vector<std::string> quests;
+    int questsDone = 0;
+    // Donneurs au repos : graine, temps de jeu où ils ont de nouveau du travail.
+    std::vector<std::pair<std::uint32_t, float>> questRest;
+    int storyChapter = 0;   // histoire principale : prochain chapitre
+    // Entrées du codex connues (lore.ini) ; absentes des parties d'avant le
+    // codex : celles du départ.
+    std::vector<std::string> codex;
 
     bool write(const std::string& path) const;
     // false : fichier absent, illisible, ou d'une autre version.
     bool read(const std::string& path);
 };
 
-// Fichier d'un emplacement (0 : automatique) et de son exploration.
+// Fichier d'un emplacement (0 : automatique ; -1 : la partie neuve, écrite au
+// lancement, jamais listée) et de son exploration.
 std::string saveSlotPath(int slot);
 std::string saveExplorationPath(int slot);
 // Nom affiché : « Sauvegarde automatique », « Partie 2 ».

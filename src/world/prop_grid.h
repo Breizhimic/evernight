@@ -40,12 +40,14 @@ public:
         }
     }
 
-    // Vrai si (x, z) est dans l'emprise d'un objet réduite au facteur `scale`
-    // (arbres : leur tronc).
-    bool inside(float x, float z, float scale) const;
+    // Vrai si (x, z) est dans l'emprise d'un objet (arbres : leur tronc).
+    bool inside(float x, float z) const;
 
     const std::vector<Prop>& landmarks() const;   // ruine (colonnes, brasier)
     const std::vector<LightPoint>& lights() const;   // fenêtres, lanternes
+    const std::vector<PropPlacement::NamedBuilding>& named() const;   // bâtiments des lieux d'Azgaar
+    const std::vector<Prop>& workshops() const;   // bâtiments de métier des villes
+    std::vector<Prop> structures() const { return placement_ ? placement_->structures() : std::vector<Prop>{}; }
     float forestAt(float x, float z) const { return placement_ ? placement_->forestAt(x, z) : 0.0f; }
     int cachedCells() const;
 

@@ -30,6 +30,12 @@ struct Pickup {
     float until = 0.0f;     // s de jeu : fin du sac, ou repousse de l'herbe
     std::uint32_t seed = 0;
     std::uint32_t id = 0;   // coffre : graine de son camp (sauvegarde)
+    bool holds(const std::string& item) const {
+        for (const auto& [what, count] : items) {
+            if (what == item) return true;
+        }
+        return false;
+    }
 };
 
 class Pickups {
@@ -44,7 +50,9 @@ public:
     void clearLoot();
     // `life` : s avant qu'il disparaisse (sac rechargé : ce qu'il lui restait).
     void addLoot(float x, float z, int gold, std::vector<std::pair<std::string, int>> items, float time, float life = kLootTime);
+    void removeLoot(const std::string& item);   // les sacs où est cet objet
     void clearChests();
+    void removeChest(std::uint32_t id);
     void addChest(float x, float z, int gold, std::vector<std::pair<std::string, int>> items, std::uint32_t id);
     // Partie rechargée : la touffe de cette graine a été cueillie et repousse
     // dans `left` s ; le coffre de ce camp est ouvert, avec ce contenu.

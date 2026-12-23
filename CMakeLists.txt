@@ -48,6 +48,8 @@ add_executable(glyphs
     src/main.cpp
     src/core/app.cpp
     src/core/audio.cpp
+    src/core/cinema.cpp
+    src/core/lore.cpp
     src/core/controls.cpp
     src/core/dialogue.cpp
     src/core/game_menu.cpp
@@ -58,8 +60,11 @@ add_executable(glyphs
     src/core/inventory_screen.cpp
     src/core/trade_screen.cpp
     src/core/paths.cpp
+    src/core/quest_screens.cpp
+    src/core/quests.cpp
     src/core/save_game.cpp
     src/core/settings.cpp
+    src/core/ui_common.cpp
     src/world/boats.cpp
     src/world/enemies.cpp
     src/world/exploration.cpp
@@ -73,6 +78,8 @@ add_executable(glyphs
     src/world/prop_grid.cpp
     src/world/rivers.cpp
     src/world/roads.cpp
+    src/world/streets.cpp
+    src/world/road_graph.cpp
     src/world/weather.cpp
     src/world/props.cpp
     src/render/animal_model.cpp
@@ -80,6 +87,7 @@ add_executable(glyphs
     src/render/atmosphere.cpp
     src/render/boat_renderer.cpp
     src/render/character_model.cpp
+    src/render/coat.cpp
     src/render/camera_rig.cpp
     src/render/glb_materials.cpp
     src/render/glyph_atlas.cpp
@@ -120,20 +128,14 @@ else()
     target_compile_options(glyphs PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-# Shaders et assets copiés à côté de l'exécutable après chaque compilation,
-# pour que le jeu les trouve quel que soit le dossier de lancement.
-add_custom_command(TARGET glyphs POST_BUILD
+# Shaders et assets copiés à côté de l'exécutable à chaque compilation (même
+# si seul un de ces fichiers a changé), pour que le jeu les trouve quel que
+# soit le dossier de lancement.
+add_custom_target(copy_data ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
             ${CMAKE_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:glyphs>/shaders
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
             ${CMAKE_SOURCE_DIR}/assets  $<TARGET_FILE_DIR:glyphs>/assets
     VERBATIM
 )
-# Shaders : aussi recopiés quand seul un shader a changé (la copie ci-dessus
-# n'a lieu que si l'exécutable est refait).
-add_custom_target(copy_shaders ALL
-    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
-            ${CMAKE_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:glyphs>/shaders
-    VERBATIM
-)
-add_dependencies(copy_shaders glyphs)
+add_dependencies(copy_data glyphs)

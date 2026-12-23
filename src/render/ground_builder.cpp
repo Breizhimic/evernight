@@ -26,20 +26,6 @@ float caseRandom(std::uint32_t caseHash, std::uint32_t k) {
     return world::unitFloat(world::hash32(caseHash + k * 0x9e3779b9U));
 }
 
-// Numéros de case atlas des symboles d'une recette (symboles absents ignorés).
-std::vector<int> atlasIndices(const std::string& symbols, const GlyphAtlas& atlas) {
-    int count = 0;
-    int* codepoints = LoadCodepoints(symbols.c_str(), &count);
-    std::vector<int> indices;
-    for (int i = 0; i < count; ++i) {
-        const int index = atlas.indexOf(codepoints[i]);
-        if (index >= 0) indices.push_back(index);
-        else TraceLog(LOG_WARNING, "GROUND: U+%04X not in atlas", codepoints[i]);
-    }
-    UnloadCodepoints(codepoints);
-    return indices;
-}
-
 // Couleur, souplesse et symbole d'un glyphe à partir de son ton (0..1).
 void paint(GlyphInstance& g, const GroundRecipe& recipe, const std::vector<int>& glyphs, float tone, float jitter) {
     g.r = mixChannel(recipe.dark.r, recipe.light.r, tone);
@@ -104,17 +90,43 @@ void addCone(PropGeometry& geo, Vector3 base, float radius, float top) {
     }
 }
 
+// Étages de branches d'un conifère : des jupes en étoile qui se recouvrent,
+// larges en bas (r0 à la hauteur y0), étroites en haut (r1 à y1), de plus en
+// plus petites jusqu'à la pointe. Hauteurs relatives au pied. tips : bout de
+// chaque branche (il retombe un peu), une tous les 2 pi / nombre.
+struct Tier {
+    float y0, y1, r0, r1;
+    std::vector<Vector3> tips;
+};
+std::vector<Tier> coneTiers(const world::Prop& p, const TreeStyle& st) {
+    const float start = st.crownStart * p.height, crown = p.height - start;
+    const int count = std::clamp(static_cast<int>(std::lround(crown / 1.45f)), 3, 8);
+    std::vector<Tier> tiers;
+    for (int t = 0; t < count; ++t) {
+        const float low = static_cast<float>(t) / static_cast<float>(count), high = std::min(low + 1.7f / static_cast<float>(count), 1.0f);
+        const float r = p.radius * std::pow(1.0f - low, 0.85f);
+        Tier tier{start + crown * low, start + crown * high, r, t + 2 >= count ? 0.0f : 0.22f * r, {}};   // les deux derniers : en pointe
+        const int boughs = std::clamp(static_cast<int>(std::lround(2.0f * PI * r / 0.75f)), 5, 11);
+        const std::uint32_t h = world::hash32(p.seed + 977U * static_cast<std::uint32_t>(t));
+        for (int i = 0; i < boughs; ++i) {
+            const float a = 2.0f * PI * (static_cast<float>(i) + world::unitFloat(h)) / static_cast<float>(boughs);
+            const float reach = r * (0.95f + 0.25f * world::unitFloat(world::hash32(h + static_cast<std::uint32_t>(i))));
+            tier.tips.push_back({std::cos(a) * reach, tier.y0 - 0.14f * reach, std::sin(a) * reach});
+        }
+        tiers.push_back(std::move(tier));
+    }
+    return tiers;
+}
+
 // Conifère en glyphes. Un tronc court, puis des étages de branches : chaque
-// étage est une « jupe » plus large en bas qu'en haut, et les étages
-// rétrécissent jusqu'à la pointe. Les glyphes sont posés sur deux anneaux
-// par hauteur (bord du feuillage et intérieur), debout face à la caméra.
-// Ton : plus clair en haut et du côté de la lune. Souplesse : nulle au
-// tronc, forte à la pointe (le shader fait plier les aiguilles et balancer
-// tout l'arbre).
+// étage est une « jupe » couverte de glyphes debout face à la caméra. Ton :
+// clair au bout des branches et du côté de la lune, sombre sous l'étage du
+// dessus. Souplesse : nulle au tronc, forte à la pointe (le shader fait plier
+// les aiguilles et balancer tout l'arbre).
 void buildConeTree(const world::Prop& p, const TreeStyle& st, Color light, const std::vector<int>& needles,
-                   const std::vector<int>& trunkGlyphs, Vector3 moonDir, int lod, std::vector<GlyphInstance>& out,
-                   PropGeometry& shadow) {
-    if (needles.empty()) return;
+                   const std::vector<int>& trunkGlyphs, const std::vector<int>& lines, Vector3 moonDir, bool text, int lod,
+                   std::vector<GlyphInstance>& out, PropGeometry& shadow) {
+    if (needles.empty() || lines.size() < 4) return;
     const float lodScale = lod == 0 ? 1.0f : (lod == 1 ? 1.6f : 2.5f);
     std::uint32_t state = p.seed;
     auto rnd = [&state]() {
@@ -151,36 +163,46 @@ void buildConeTree(const world::Prop& p, const TreeStyle& st, Color light, const
         }
     }
 
-    // Étages de branches : chaque hauteur est un disque rempli de glyphes
-    // (vu de trois quarts, le dessus des étages se voit : le feuillage doit
-    // être plein, pas seulement son bord). Les glyphes du bord, côté lune et
-    // en haut, sont clairs et encrés ; ceux de l'intérieur, sombres et légers.
-    constexpr float kTierLength = 0.9f;   // m : hauteur d'un étage
-    const float step = st.tierSpacing * lodScale;
+    // text : le feuillage est converti en texte (tree_fill.fs) ; il ne reste
+    // qu'un trait au bout de chaque branche, qui bouge au vent.
     const float spacing = st.spacing * lodScale;
-    for (float y = canopyStart; y < height - 0.15f; y += step) {
-        const float t = (y - canopyStart) / (height - canopyStart);   // 0 en bas, 1 à la pointe
-        const float u = std::fmod(y - canopyStart, kTierLength) / kTierLength;   // position dans l'étage
-        const float r = radius * std::pow(1.0f - t, 0.9f) * (1.0f - 0.35f * u) + 0.05f;
-        const int count = std::max(3, static_cast<int>(std::lround(PI * r * r / (spacing * spacing))));
+    for (const Tier& tier : coneTiers(p, st)) {
+        if (text) {
+            for (const Vector3& tip : tier.tips) {
+                GlyphInstance g;
+                g.x = p.x + tip.x;
+                g.z = p.z + tip.z;
+                g.y = tip.y + 0.04f;
+                g.size = st.glyphSize * lodScale * (0.8f + 0.3f * rnd());
+                setRotation(g, QuaternionFromAxisAngle(up, (rnd() - 0.5f) * 0.4f));
+                const float side = tip.x / std::max(std::hypot(tip.x, tip.z), 0.01f);
+                setColor(g, st.dark, light, 0.75f + 0.25f * rnd(), 0.25f + 0.7f * tip.y / height);
+                g.glyph = static_cast<float>(lines[side < -0.35f ? 1 : side > 0.35f ? 3 : 0]);
+                out.push_back(g);
+            }
+            continue;
+        }
+        const float slope = std::hypot(tier.r0 - tier.r1, tier.y1 - tier.y0);
+        const int count = std::max(8, static_cast<int>(PI * (tier.r0 + tier.r1) * slope * 1.3f / (spacing * spacing)));
         for (int k = 0; k < count; ++k) {
             const float a = rnd() * 2.0f * PI;
-            const float edge = std::sqrt(rnd());   // 0 au centre, 1 au bord (répartition uniforme)
-            const float d = r * edge;
+            const float u = 1.0f - std::sqrt(rnd());   // 0 au bout des branches, 1 sous l'étage du dessus (surface d'un cône)
+            const float jitter = rnd();
+            const float d = (tier.r0 + (tier.r1 - tier.r0) * u) * (0.94f + 0.16f * jitter);
+            const float y = tier.y0 + (tier.y1 - tier.y0) * u;
             GlyphInstance g;
             g.x = p.x + std::cos(a) * d;
             g.z = p.z + std::sin(a) * d;
-            // Les bouts de branches retombent un peu.
-            g.y = y + (rnd() - 0.5f) * 0.1f - 0.15f * d / std::max(radius, 0.1f);
-            g.size = st.glyphSize * lodScale * (0.85f + 0.3f * rnd());
+            g.y = y;
+            g.size = st.glyphSize * lodScale * (0.9f + 0.35f * rnd());
             setRotation(g, QuaternionFromAxisAngle(up, (rnd() - 0.5f) * 0.6f));
+            const float t = y / height;
             const float facing = 0.5f + 0.5f * (std::cos(a) * moon.x + std::sin(a) * moon.y);
-            const float tone = std::clamp(0.08f + 0.35f * t + 0.25f * edge + 0.3f * facing * edge +
-                                              (rnd() - 0.5f) * 0.2f - 0.1f * u,
-                                          0.0f, 1.0f);
+            const float tone = std::clamp(0.75f - 1.1f * u + 0.3f * (facing - 0.5f) + 0.2f * t + (rnd() - 0.5f) * 0.25f, 0.0f, 1.0f);
             setColor(g, st.dark, light, tone, 0.25f + 0.7f * t);
-            // Symbole selon le ton (rampe du plus léger au plus encré).
-            const float rampPos = std::clamp(tone + (rnd() - 0.5f) * 0.3f, 0.0f, 0.999f);
+            // Symbole selon le ton, dans la moitié encrée de la rampe : les
+            // plus légers (' ^) ne couvrent presque rien, l'arbre serait creux.
+            const float rampPos = std::clamp(0.45f + 0.5f * tone + (rnd() - 0.5f) * 0.3f, 0.0f, 0.999f);
             g.glyph = static_cast<float>(needles[static_cast<size_t>(rampPos * static_cast<float>(needles.size()))]);
             out.push_back(g);
         }
@@ -199,47 +221,54 @@ void buildConeTree(const world::Prop& p, const TreeStyle& st, Color light, const
     addCone(shadow, Vector3{p.x, p.y + canopyStart * 0.6f, p.z}, radius * 0.95f, p.y + height);
 }
 
-// Silhouette pleine d'un arbre pour la vue 2D : le cône du feuillage et le
-// tronc, « aplatis » dans le plan vertical qui passe par le tronc. Chaque
-// sommet glisse vers ce plan en montant d'autant (screen up = k y - z
-// inchangé) : à l'écran, même forme que le cône ; en profondeur, celle du
-// tronc. Dessinée opaque sous les glyphes, elle bouche les trous entre les
-// aiguilles et cache ce qui passe derrière l'arbre (comme un sprite).
-void addTreeFill(PropGeometry& geo, const world::Prop& p, const TreeStyle& st, float k) {
-    constexpr int kSides = 12;
-    const float canopyStart = st.crownStart * p.height;
-    const float base = p.y + canopyStart * 0.8f;
-    const float top = p.y + p.height * 0.97f;
-    const float r = p.radius * 0.8f;
-    auto flatten = [&](Vector3 v) { return Vector3{v.x, v.y + (p.z - v.z) / k, p.z}; };
-    auto shade = [&](float y, float f) {
-        const float t = std::clamp((y - base) / std::max(top - base, 0.1f), 0.0f, 1.0f);
-        const float m = (0.4f + 0.5f * t) * f;
-        return Color{static_cast<unsigned char>(st.dark.r * m), static_cast<unsigned char>(st.dark.g * m),
-                     static_cast<unsigned char>(st.dark.b * m), 255};
-    };
-    auto tri = [&](Vector3 a, Vector3 b, Vector3 c, float f) {
-        for (const Vector3& v : {a, b, c}) {
-            geo.positions.push_back(flatten(v));
-            geo.normals.push_back(Vector3{0.0f, 0.0f, 1.0f});
-            geo.colors.push_back(shade(v.y, f));
-        }
-        geo.surfaces.push_back(Surface::Stone);
-    };
-    const Vector3 apex{p.x, top, p.z}, center{p.x, base, p.z};
-    for (int i = 0; i < kSides; ++i) {
-        const float a0 = 2.0f * PI * static_cast<float>(i) / kSides;
-        const float a1 = 2.0f * PI * static_cast<float>(i + 1) / kSides;
-        const Vector3 b0{p.x + std::cos(a0) * r, base, p.z + std::sin(a0) * r};
-        const Vector3 b1{p.x + std::cos(a1) * r, base, p.z + std::sin(a1) * r};
-        tri(b0, b1, apex, 1.0f);
-        tri(center, b1, b0, 0.9f);
+// Âme d'un tronc (silhouette de la vue 2D) : un trait vertical étroit (2w),
+// presque noir, qui bouche seulement les trous entre les glyphes du tronc.
+void addTrunkFill(PropGeometry& geo, Vector3 a, Vector3 b, float w, Color color, float tone = 0.15f) {
+    const Vector3 c[4] = {{a.x - w, a.y, a.z}, {a.x + w, a.y, a.z}, {b.x - w, b.y, b.z}, {b.x + w, b.y, b.z}};
+    const Color shade{static_cast<unsigned char>(color.r * tone), static_cast<unsigned char>(color.g * tone),
+                      static_cast<unsigned char>(color.b * tone), 255};
+    for (const Vector3& v : {c[0], c[1], c[2], c[1], c[3], c[2]}) {
+        geo.positions.push_back(v);
+        geo.normals.push_back(Vector3{0.0f, 0.0f, 1.0f});
+        geo.colors.push_back(shade);
     }
-    // Tronc.
-    const float w = std::max(p.trunk, 0.08f);
-    const Vector3 t0{p.x - w, p.y, p.z}, t1{p.x + w, p.y, p.z}, t2{p.x - w, base, p.z}, t3{p.x + w, base, p.z};
-    tri(t0, t1, t2, 0.7f);
-    tri(t1, t3, t2, 0.7f);
+    geo.surfaces.push_back(Surface::Stone);
+    geo.surfaces.push_back(Surface::Stone);
+}
+
+// Alpha des masses de feuillage dans les silhouettes : leur couleur est
+// celle de la feuille éclairée, shaders/tree_fill.fs fait les ombres.
+constexpr unsigned char kMassAlpha = 150;
+constexpr unsigned char kNeedleAlpha = 128;   // conifères : bout des branches ; jusqu'à 28 de moins au creux des étages
+
+// Silhouette d'un conifère (vue 2D), en volume : une jupe par étage, une
+// arête par branche, un creux entre deux, et le tronc.
+void addTreeFill(PropGeometry& geo, const world::Prop& p, const TreeStyle& st, Color light) {
+    const auto put = [&](Vector3 v, Vector3 n, float deep) {
+        geo.positions.push_back(v);
+        geo.normals.push_back(n);
+        geo.colors.push_back(Color{light.r, light.g, light.b, static_cast<unsigned char>(kNeedleAlpha - std::lround(28.0f * deep))});
+    };
+    for (const Tier& tier : coneTiers(p, st)) {
+        const size_t n = tier.tips.size();
+        const float r = tier.r0, hollow = 0.6f * r, hollowY = tier.y0 + 0.28f * (tier.y1 - tier.y0);
+        for (size_t i = 0; i < n; ++i) {
+            const Vector3& tip = tier.tips[i];
+            const float a = std::atan2(tip.z, tip.x);
+            for (const float side : {-1.0f, 1.0f}) {
+                const float b = a + side * PI / static_cast<float>(n);
+                const auto at = [&](float angle, float radius, float y) { return Vector3{p.x + std::cos(angle) * radius, p.y + y, p.z + std::sin(angle) * radius}; };
+                const Vector3 end{p.x + tip.x, p.y + tip.y, p.z + tip.z}, dip = at(b, hollow, hollowY), in = at(a, tier.r1, tier.y1), in2 = at(b, tier.r1, tier.y1);
+                Vector3 normal = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(dip, in), Vector3Subtract(end, in)));
+                if (normal.y < 0.0f) normal = Vector3Negate(normal);
+                put(in, normal, 1.0f); put(dip, normal, 0.55f); put(end, normal, 0.0f);
+                put(in, normal, 1.0f); put(in2, normal, 1.0f); put(dip, normal, 0.55f);
+                geo.surfaces.push_back(Surface::Stone);
+                geo.surfaces.push_back(Surface::Stone);
+            }
+        }
+    }
+    addTrunkFill(geo, Vector3{p.x, p.y, p.z}, Vector3{p.x, p.y + st.crownStart * p.height + 0.2f, p.z}, std::max(p.trunk, 0.08f), st.trunk, 0.3f);
 }
 
 // --- Autres formes d'arbres (feuillus, palmiers, arbres morts) -------------
@@ -251,6 +280,7 @@ struct TreeKit {
     const std::vector<int>& lines;    // traits | / - \ (branches, palmes)
     Vector3 moon;                     // vers la lune (normalisé)
     float k;                          // vue 2D : hauteur -> écran
+    bool text;                        // feuillage converti en texte : glyphes au bord seulement
 };
 
 // Volume de révolution autour de l'axe vertical (cx, cz) : anneaux (hauteur,
@@ -296,21 +326,6 @@ void addLathe(PropGeometry& geo, float cx, float cz, const std::vector<Vector2>&
     }
 }
 
-// Âme du tronc (silhouette de la vue 2D) : un trait vertical étroit (2w),
-// presque noir, qui bouche seulement les trous entre les glyphes du tronc.
-void addTrunkFill(PropGeometry& geo, Vector3 a, Vector3 b, float w, Color color) {
-    const Vector3 c[4] = {{a.x - w, a.y, a.z}, {a.x + w, a.y, a.z}, {b.x - w, b.y, b.z}, {b.x + w, b.y, b.z}};
-    const Color shade{static_cast<unsigned char>(color.r * 0.15f), static_cast<unsigned char>(color.g * 0.15f),
-                      static_cast<unsigned char>(color.b * 0.15f), 255};
-    for (const Vector3& v : {c[0], c[1], c[2], c[1], c[3], c[2]}) {
-        geo.positions.push_back(v);
-        geo.normals.push_back(Vector3{0.0f, 0.0f, 1.0f});
-        geo.colors.push_back(shade);
-    }
-    geo.surfaces.push_back(Surface::Stone);
-    geo.surfaces.push_back(Surface::Stone);
-}
-
 // Pose les glyphes d'un arbre (hauteurs relatives au pied, comme les
 // conifères : l'appelant ajoute la hauteur du terrain).
 class TreePainter {
@@ -331,7 +346,8 @@ public:
         tone = std::clamp(tone, 0.0f, 1.0f);
         GlyphInstance g = place(at, size, 0.6f);
         setColor(g, st_.dark, light_, tone, flex);
-        const float pos = std::clamp(tone + (rnd() - 0.5f) * 0.3f, 0.0f, 0.999f);
+        // Moitié encrée de la rampe : les plus légers ne couvrent presque rien.
+        const float pos = std::clamp(0.35f + 0.6f * tone + (rnd() - 0.5f) * 0.3f, 0.0f, 0.999f);
         g.glyph = static_cast<float>(kit_.leaves[static_cast<size_t>(pos * static_cast<float>(kit_.leaves.size()))]);
         out_.push_back(g);
     }
@@ -413,7 +429,6 @@ private:
 struct Lump {
     Vector3 c;   // centre (hauteur relative au pied)
     float rh, rv;
-    float cover = 1.0f;   // part des feuilles posées (le reste est caché dans d'autres masses)
 };
 
 // Vrai si `at` est dans une autre masse que j (à `limit` près, 1 = surface).
@@ -438,14 +453,13 @@ Vector3 leafLight(const TreeKit& kit) {
 // selon l'éclairage (bord entre deux tons un peu tremblé), plus clair vers
 // le haut de l'arbre. Près du contour, des feuilles dépassent (bord
 // découpé, pas un rond parfait).
-void paintMass(TreePainter& tp, std::vector<Lump>& lumps, size_t j, const TreeKit& kit, float y0, float H,
+void paintMass(TreePainter& tp, const std::vector<Lump>& lumps, size_t j, const TreeKit& kit, float y0, float H,
                float spacing, float flexBase) {
     const Lump l = lumps[j];
     const Vector3 view = Vector3Normalize(Vector3{0.0f, 1.0f, kit.k});
     const Vector3 light = leafLight(kit);
     const float area = 2.0f * PI * (2.0f * l.rh * l.rh + l.rh * l.rv) / 3.0f;   // moitié de l'ellipsoïde
     const int count = std::max(6, static_cast<int>(area * 0.95f / (spacing * spacing)));
-    int painted = 0;
     for (int i = 0; i < count; ++i) {
         Vector3 n{0.0f, 1.0f, 0.0f};
         bool visible = false;
@@ -456,37 +470,34 @@ void paintMass(TreePainter& tp, std::vector<Lump>& lumps, size_t j, const TreeKi
         }
         if (!visible) continue;
         const float facing = Vector3DotProduct(n, view);
+        if (kit.text && facing > 0.3f) continue;   // au bord seulement : le reste est du texte
         const float bump = facing < 0.35f ? 1.0f + 0.22f * tp.rnd() * tp.rnd() : 1.0f - 0.05f * tp.rnd();
         const Vector3 at{l.c.x + n.x * l.rh * bump, l.c.y + n.y * l.rv * bump, l.c.z + n.z * l.rh * bump};
         if (inOtherLump(lumps, j, at, 0.55f)) continue;   // bien à l'intérieur d'une autre masse : caché
         const float lit = Vector3DotProduct(n, light) + (tp.rnd() - 0.5f) * 0.25f;
-        const float band = lit > 0.45f ? 0.95f : (lit > -0.05f ? 0.6f : 0.28f);
+        const float band = lit > 0.55f ? 1.0f : (lit > 0.1f ? 0.55f : 0.18f);
         const float up = std::clamp((at.y - y0) / std::max(H - y0, 0.1f), 0.0f, 1.0f);
-        tp.leaf(at, tp.glyphSize(), band + 0.08f * up + (tp.rnd() - 0.5f) * 0.08f, flexBase + 0.6f * up);
-        ++painted;
+        tp.leaf(at, tp.glyphSize(), band + 0.08f * up + (tp.rnd() - 0.5f) * 0.12f, flexBase + 0.6f * up);
     }
-    lumps[j].cover = static_cast<float>(painted) / static_cast<float>(count);
 }
 
-// Silhouette d'une masse (vue 2D) : l'ellipsoïde un peu rétréci, en volume,
-// couleur du feuillage selon l'éclairage de chaque point (sombre dessous et
-// à l'opposé de la lune, plus clair dessus) : entre les glyphes, on voit une
-// masse verte ombrée, pas une boule noire. Alpha < 255 : le shader des
-// silhouettes l'éclaire comme les feuilles (lune, lanternes, brouillard).
-void addMassFill(PropGeometry& geo, const Lump& l, float baseY, float shrink, Color dark, Color light, Vector3 sun) {
+// Silhouette d'une masse (vue 2D) : l'ellipsoïde, en volume, à la couleur
+// de la feuille éclairée ; le shader des silhouettes fait les touffes, les
+// ombres et le bord déchiqueté.
+void addMassFill(PropGeometry& geo, const Lump& l, float baseY, Color light) {
     constexpr int kSides = 16, kRings = 7;
-    const float rh = l.rh * shrink, rv = l.rv * shrink;
+    const auto seed = static_cast<std::uint32_t>(static_cast<std::int32_t>((l.c.x + 3.0f * l.c.z) * 100.0f));
     auto vertex = [&](int ring, int side) {
+        // Bosselé : chaque sommet est un peu tiré ou poussé (pas une boule lisse).
+        const float bump = 0.88f + 0.26f * world::unitFloat(world::hash32(seed + static_cast<std::uint32_t>(ring * 64 + side % kSides)));
+        const float rh = l.rh * bump, rv = l.rv * bump;
         const float e = -1.0f + 2.0f * static_cast<float>(ring) / static_cast<float>(kRings - 1);   // bas -> haut
         const float r = std::sqrt(std::max(1.0f - e * e, 0.0f));
         const float a = 2.0f * PI * static_cast<float>(side % kSides) / kSides;
         const Vector3 n = Vector3Normalize(Vector3{r * std::cos(a), e, r * std::sin(a)});
-        const float lit = Vector3DotProduct(n, sun);
-        const float tone = 0.03f + 0.27f * std::clamp((lit + 0.4f) / 1.2f, 0.0f, 1.0f) - 0.03f * std::max(-n.y, 0.0f);
         geo.positions.push_back(Vector3{l.c.x + r * std::cos(a) * rh, baseY + l.c.y + e * rv, l.c.z + r * std::sin(a) * rh});
         geo.normals.push_back(n);
-        geo.colors.push_back(Color{mixChannel(dark.r, light.r, tone), mixChannel(dark.g, light.g, tone),
-                                   mixChannel(dark.b, light.b, tone), 200});
+        geo.colors.push_back(Color{light.r, light.g, light.b, kMassAlpha});
     };
     for (int i = 0; i + 1 < kRings; ++i) {
         for (int s = 0; s < kSides; ++s) {
@@ -601,12 +612,7 @@ void buildRoundTree(const world::Prop& p, const TreeStyle& st, Color light, cons
     }
     addLathe(shadow, p.x, p.z, rings, LatheMode::Shadow, WHITE);
     addCone(shadow, Vector3{p.x, p.y, p.z}, p.trunk * 1.2f, p.y + y0 + a * 0.3f);
-    // Silhouette : chaque bouquet, un peu rétréci, ombré ; sauf ceux presque
-    // entièrement cachés dans d'autres (sinon une boule nue apparaîtrait).
-    const Vector3 sun = leafLight(kit);
-    for (const Lump& l : lumps) {
-        if (l.cover > 0.3f) addMassFill(fill, l, p.y, 0.86f, st.dark, light, sun);
-    }
+    for (const Lump& l : lumps) addMassFill(fill, l, p.y, light);   // chaque bouquet, en volume
     addTrunkFill(fill, Vector3{p.x, p.y, p.z}, Vector3{p.x, p.y + trunkTop, p.z}, 0.45f * p.trunk, st.trunk);
 }
 
@@ -721,29 +727,18 @@ void buildPalmTree(const world::Prop& p, const TreeStyle& st, Color light, const
         Vector3 a = trunkAt(static_cast<float>(i) / segments), b = trunkAt(static_cast<float>(i + 1) / segments);
         a.y += p.y;
         b.y += p.y;
-        // Aplati dans le plan du pied (même règle que les autres silhouettes).
-        a = Vector3{a.x, a.y + (p.z - a.z) / kit.k, p.z};
-        b = Vector3{b.x, b.y + (p.z - b.z) / kit.k, p.z};
         // Âme du tronc : aussi large que les deux colonnes, brun sourd (pas
         // noir : le tronc se lit comme un volume, pas comme un trait).
         const float w = 0.42f * size * (1.0f - 0.3f * static_cast<float>(i) / segments);
-        const Vector3 c[4] = {{a.x - w, a.y, a.z}, {a.x + w, a.y, a.z}, {b.x - w, b.y, b.z}, {b.x + w, b.y, b.z}};
-        const Color bark{static_cast<unsigned char>(st.trunk.r * 0.45f), static_cast<unsigned char>(st.trunk.g * 0.45f),
-                         static_cast<unsigned char>(st.trunk.b * 0.45f), 255};
-        for (const Vector3& v : {c[0], c[1], c[2], c[1], c[3], c[2]}) {
-            fill.positions.push_back(v);
-            fill.normals.push_back(Vector3{0.0f, 0.0f, 1.0f});
-            fill.colors.push_back(bark);
-        }
-        fill.surfaces.push_back(Surface::Stone);
-        fill.surfaces.push_back(Surface::Stone);
+        addTrunkFill(fill, a, b, w, st.trunk, 0.45f);
     }
 }
 
 // Arbre mort : tronc un peu penché, branches nues qui montent en biais,
-// une petite branche sur chacune.
+// une petite branche sur chacune. Traits fins : pas de silhouette pleine (elle
+// se verrait comme une planche).
 void buildBareTree(const world::Prop& p, const TreeStyle& st, Color light, const TreeKit& kit, int lod,
-                   std::vector<GlyphInstance>& out, PropGeometry& shadow, PropGeometry& fill) {
+                   std::vector<GlyphInstance>& out, PropGeometry& shadow) {
     TreePainter tp(p, st, light, kit, lod, out);
     const float H = p.height;
     const float lean = tp.rnd() * 2.0f * PI, bend = H * 0.06f * tp.rnd();
@@ -767,7 +762,6 @@ void buildBareTree(const world::Prop& p, const TreeStyle& st, Color light, const
         tp.line(mid, Vector3Add(mid, Vector3Scale(dir2, length * 0.5f)), size * 0.6f, st.trunk, 0.2f, 0.3f);
     }
     addCone(shadow, Vector3{p.x, p.y, p.z}, p.trunk * 1.5f, p.y + H * 0.8f);
-    (void)fill;   // traits fins : pas de silhouette (elle se verrait comme une planche)
 }
 
 // Un arbre de l'espèce `st` : glyphes (hauteurs relatives au pied), ombre et
@@ -781,14 +775,17 @@ void buildTree(const world::Prop& p, const TreeStyle& st, const TreeKit& kit, in
                                                 static_cast<float>(st.variants.size() + 1));
         if (pick > 0) light = st.variants[std::min(pick, st.variants.size()) - 1];
     }
+    // Chaque arbre a sa clarté : deux voisins de même espèce se distinguent.
+    const float clarity = 0.72f + 0.55f * world::unitFloat(world::hash32(p.seed + 0x2c1b3cU));
+    light = Color{tinted(light.r, clarity), tinted(light.g, clarity), tinted(light.b, clarity), 255};
     switch (st.shape) {
         case TreeStyle::Shape::Cone:
-            buildConeTree(p, st, light, kit.leaves, kit.trunks, kit.moon, lod, out, shadow);
-            addTreeFill(fill, p, st, kit.k);
+            buildConeTree(p, st, light, kit.leaves, kit.trunks, kit.lines, kit.moon, kit.text, lod, out, shadow);
+            addTreeFill(fill, p, st, light);
             break;
         case TreeStyle::Shape::Round: buildRoundTree(p, st, light, kit, lod, out, shadow, fill); break;
         case TreeStyle::Shape::Palm: buildPalmTree(p, st, light, kit, lod, out, shadow, fill); break;
-        case TreeStyle::Shape::Bare: buildBareTree(p, st, light, kit, lod, out, shadow, fill); break;
+        case TreeStyle::Shape::Bare: buildBareTree(p, st, light, kit, lod, out, shadow); break;
     }
 }
 
@@ -851,8 +848,22 @@ void buildBridge(const world::Bridge& b, const std::vector<int>& deck, const std
             put(flat, s / length, u, 0.02f, 0.2f * scale, lying, plank, deck[1]);
         }
     }
-    // Poteaux et garde-corps.
+    // Poteaux et garde-corps ; quai : pilotis qui plongent dans l'eau, pas
+    // de garde-corps.
     const Quaternion facing = QuaternionIdentity();
+    if (b.pier) {
+        const int glyph = lines.empty() ? deck[0] : lines[0];
+        for (float sideSign : {-1.0f, 1.0f}) {
+            const int piles = std::max(2, static_cast<int>(std::ceil(length / 2.4f)) + 1);
+            for (int i = 0; i < piles; ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(piles - 1);
+                for (float lift = -1.3f; lift < 0.35f; lift += 0.32f) {
+                    put(upright, t, sideSign * (half + 0.05f), lift, 0.36f, facing, shade(wood.dark, 1.1f - 0.4f * (lift < 0.0f ? -lift : 0.0f)), glyph);
+                }
+            }
+        }
+        return;
+    }
     for (float sideSign : {-1.0f, 1.0f}) {
         const float side = sideSign * (half - 0.1f);
         const int posts = std::max(2, static_cast<int>(std::ceil(length / 1.6f)) + 1);
@@ -888,12 +899,15 @@ void buildBridge(const world::Bridge& b, const std::vector<int>& deck, const std
 // volets (▌ ▐) et appui (_), toit en bardeaux, ardoise, chaume ou tuiles,
 // faîte affaissé, bord d'égout irrégulier, mousse. Derrière, une silhouette
 // pleine (plus sombre) bouche les trous ; une forme pleine projette l'ombre.
-// Symboles : kHouseSymbols, dans l'ordre de HouseGlyph.
-const char* const kHouseSymbols = "|=[]▓#▒░^-_/\\Ov▌▐*~>,'()X█o";
+// Symboles : kHouseSymbols, dans l'ordre de HouseGlyph ; à la fin, les
+// signes des inscriptions que personne ne sait lire (kRunes...).
+const char* const kHouseSymbols = "|=[]▓#▒░^-_/\\Ov▌▐*~>,'()X█o⚒♣✝♞⚜⚖⚓❦●♦" "ϟψλΩ∴╳┼├┤┬┴△▽◊⌒FHKMNRTVY";
+constexpr int kRuneCount = 24;
 enum HouseGlyph {
     kPipe, kBeam, kOpen, kClose, kDark, kLattice, kStone, kPlaster, kTile, kRidge, kSill, kSlash, kBackslash,
     kBarrel, kShingle, kShutterL, kShutterR, kStar, kTilde, kFlag, kComma, kQuote, kParenL, kParenR, kCross,
-    kBlock, kRing, kHouseGlyphCount
+    kBlock, kRing, kHammers, kClub, kCrucifix, kKnight, kLily, kScales, kAnchor, kLeaf, kDot, kDiamond, kRunes,
+    kHouseGlyphCount = kRunes + kRuneCount
 };
 
 struct HouseCell {
@@ -907,40 +921,68 @@ Color tinted(Color c, float m) {
                  static_cast<unsigned char>(std::clamp(c.b * m, 0.0f, 255.0f)), 255};
 }
 
+// Pierres des maisons et des enceintes (une tour prend celle de sa muraille).
+constexpr Color kStones[] = {{122, 118, 110, 255}, {134, 132, 128, 255}, {120, 116, 102, 255}, {110, 112, 118, 255}};
+
+// Pose d'un glyphe debout, face à la caméra ; flex > 0 : plie au vent.
+void emitUpright(std::vector<GlyphInstance>& out, Vector3 at, float size, Color c, int glyph, float flex = 0.0f) {
+    GlyphInstance g;
+    g.x = at.x;
+    g.y = at.y;
+    g.z = at.z;
+    g.size = size;
+    setRotation(g, QuaternionIdentity());
+    g.r = c.r;
+    g.g = c.g;
+    g.b = c.b;
+    g.a = static_cast<unsigned char>(std::lround(std::clamp(flex, 0.0f, 1.0f) * 255.0f));
+    g.glyph = static_cast<float>(glyph);
+    out.push_back(g);
+}
+
+// Triangle et quadrilatère des silhouettes pleines et des ombres.
+void tri(PropGeometry& g, Vector3 a, Vector3 b, Vector3 c, Color color) {
+    for (const Vector3& v : {a, b, c}) {
+        g.positions.push_back(v);
+        g.normals.push_back(Vector3{0.0f, 0.0f, 1.0f});
+        g.colors.push_back(color);
+    }
+    g.surfaces.push_back(Surface::Stone);
+}
+
+void quad(PropGeometry& g, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color color) {
+    tri(g, a, b, c, color);
+    tri(g, a, c, d, color);
+}
+
 void buildGlyphHouse(const world::Prop& p, const std::vector<int>& sym, float k, int lod, std::vector<GlyphInstance>& out,
                      PropGeometry& fill, PropGeometry& shadow) {
     if (sym.size() < static_cast<size_t>(kHouseGlyphCount)) return;
     using world::BuildingType;
     static const Color kPlasters[] = {{204, 188, 150, 255}, {186, 172, 142, 255}, {214, 204, 180, 255}, {178, 158, 122, 255}};
-    static const Color kStones[] = {{122, 118, 110, 255}, {134, 132, 128, 255}, {120, 116, 102, 255}, {110, 112, 118, 255}};
     static const Color kShutters[] = {{56, 86, 62, 255}, {114, 50, 40, 255}, {58, 68, 98, 255}, {92, 72, 42, 255}};
     // Couvertures : ardoise, bardeaux, chaume, tuiles.
     static const Color kRoofs[] = {{92, 98, 112, 255}, {118, 84, 54, 255}, {150, 126, 72, 255}, {150, 74, 54, 255}};
     const float s = lod == 0 ? 1.0f : (lod == 1 ? 1.6f : 2.5f);
     const std::uint32_t seed = p.seed;
     auto pickColor = [&](const Color* table, std::uint32_t salt) { return table[world::hash32(seed + salt) % 4U]; };
-    const Color plaster = pickColor(kPlasters, 11U), stone = pickColor(kStones, 13U), shutter = pickColor(kShutters, 17U);
-    const int roofKind = static_cast<int>(world::hash32(seed + 23U) % 4U);
+    // Tour d'enceinte : la pierre de sa muraille.
+    const Color plaster = pickColor(kPlasters, 11U), stone = p.battlements ? kStones[p.species % 4U] : pickColor(kStones, 13U);
+    const Color shutter = pickColor(kShutters, 17U);
+    const world::Trade trade = p.trade;
+    // Couverture : chapelle et mausolée en ardoise, écurie en chaume, tour d'enceinte en
+    // tuiles ; sinon au hasard.
+    const int roofKind = trade == world::Trade::Chapel || trade == world::Trade::Tomb ? 0
+                         : trade == world::Trade::Stable ? 2
+                         : p.battlements                 ? 3
+                                                         : static_cast<int>(world::hash32(seed + 23U) % 4U);
     const Color roof = kRoofs[roofKind];
     const Color timber = tinted(Color{88, 62, 40, 255}, 0.85f + 0.3f * world::unitFloat(world::hash32(seed + 29U)));
     const Color doorWood{84, 58, 36, 255}, iron{64, 64, 70, 255}, glass{255, 206, 124, 255};
     auto cellRandom = [&](int a, int b, std::uint32_t salt) { return world::unitFloat(world::hash2(a, b, seed + salt)); };
 
-    // Pose d'un glyphe debout, face à la caméra.
     auto put = [&](Vector3 at, float size, Color c, int glyph) {
-        if (glyph < 0) return;
-        GlyphInstance g;
-        g.x = at.x;
-        g.y = at.y;
-        g.z = at.z;
-        g.size = size;
-        setRotation(g, QuaternionIdentity());
-        g.r = c.r;
-        g.g = c.g;
-        g.b = c.b;
-        g.a = 0;
-        g.glyph = static_cast<float>(sym[static_cast<size_t>(glyph)]);
-        out.push_back(g);
+        if (glyph >= 0) emitUpright(out, at, size, c, sym[static_cast<size_t>(glyph)]);
     };
     // Décalage vers la caméra le long du regard (0, 1, k) : même place à
     // l'écran, devant la silhouette pleine.
@@ -1033,20 +1075,6 @@ void buildGlyphHouse(const world::Prop& p, const std::vector<int>& sym, float k,
         }
     };
 
-    // Silhouette pleine et ombre.
-    auto tri = [](PropGeometry& g, Vector3 a, Vector3 b, Vector3 c, Color color) {
-        for (const Vector3& v : {a, b, c}) {
-            g.positions.push_back(v);
-            g.normals.push_back(Vector3{0.0f, 0.0f, 1.0f});
-            g.colors.push_back(color);
-        }
-        g.surfaces.push_back(Surface::Stone);
-    };
-    auto quad = [&](PropGeometry& g, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color color) {
-        tri(g, a, b, c, color);
-        tri(g, a, c, d, color);
-    };
-
     // Toit en bardeaux : glyphe et couleur d'une case du toit (rangée r,
     // colonne i), avec mousse par taches.
     auto shingle = [&](float x, float z, int r, int i, float light) {
@@ -1066,8 +1094,90 @@ void buildGlyphHouse(const world::Prop& p, const std::vector<int>& sym, float k,
 
     const float x0 = p.x - p.halfX, x1 = p.x + p.halfX, z0 = p.z - p.halfZ, z1 = p.z + p.halfZ;
     const float W = 2.0f * p.halfX, y0 = p.y;
-    const float doorU = p.halfX + (world::unitFloat(world::hash32(seed + 5U)) - 0.5f) * (p.halfX - 0.9f);
+    const float doorU = world::doorOffset(p);
 
+    if (trade == world::Trade::Tent) {
+        // --- Tente : toile tendue sur un faîte nord-sud (la pointe vers la
+        // caméra), pans est et ouest jusqu'au sol, entrée sombre sous un
+        // rabat relevé, mât qui dépasse ---
+        static const Color kCanvas[] = {{176, 160, 128, 255}, {128, 98, 68, 255}, {150, 84, 62, 255}, {120, 120, 96, 255}};
+        const Color canvas = pickColor(kCanvas, 37U);
+        const float H = p.height, hx = p.halfX;
+        // Pans : du faîte (t = 0) au sol (t = 1), de l'arrière à l'avant ;
+        // coutures tous les 0,6 m, pan ouest éclairé par la lune.
+        const int along = std::max(2, static_cast<int>((z1 - z0) / (0.2f * s)));
+        const int down = std::max(2, static_cast<int>(std::hypot(hx, H) / cw));
+        for (int side = -1; side <= 1; side += 2) {
+            const float light = side < 0 ? 1.3f : 0.85f;
+            for (int j = 0; j < along; ++j) {
+                const float z = z0 + (static_cast<float>(j) + 0.5f) * (z1 - z0) / static_cast<float>(along);
+                const bool seam = std::fmod(z - z0, 0.6f) < 0.12f;
+                for (int i = 0; i < down; ++i) {
+                    const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(down);
+                    const float tone = light * (seam ? 0.7f : 0.85f + 0.25f * cellRandom(i, j + 40 * side, 151U)) * (1.0f - 0.25f * t);
+                    put(towardCamera(Vector3{p.x + side * hx * t, y0 + H * (1.0f - t), z}, 0.2f), cell, tinted(canvas, tone), seam ? kRidge : kBlock);
+                }
+            }
+            quad(fill, {p.x, y0 + H, z0}, {p.x, y0 + H, z1}, {p.x + side * hx, y0, z1}, {p.x + side * hx, y0, z0}, tinted(canvas, 0.3f));
+            quad(shadow, {p.x, y0 + H, z0}, {p.x, y0 + H, z1}, {p.x + side * hx, y0, z1}, {p.x + side * hx, y0, z0}, WHITE);
+        }
+        // Façade triangulaire au sud, entrée sombre, rabat relevé sur le côté.
+        const int rows = std::max(2, static_cast<int>(H / ch));
+        for (int j = 0; j < rows; ++j) {
+            const float v = (static_cast<float>(j) + 0.5f) * H / static_cast<float>(rows);
+            const float half = hx * (1.0f - v / H), door = 0.55f * (1.0f - v / (0.8f * H));
+            for (float u = -half + 0.5f * cw; u < half; u += cw) {
+                const bool open = std::fabs(u) < door;
+                const bool flap = !open && u < 0.0f && std::fabs(u + door + 0.12f) < 0.12f;
+                const Color c = open ? Color{14, 11, 9, 255} : tinted(canvas, flap ? 1.35f : 1.05f + 0.2f * cellRandom(static_cast<int>(u / cw), j, 157U));
+                put(Vector3{p.x + u, y0 + v, z1 + 0.04f}, cell, c, open ? kBlock : (flap ? kBackslash : kBlock));
+            }
+        }
+        tri(fill, {p.x - hx, y0, z1}, {p.x + hx, y0, z1}, {p.x, y0 + H, z1}, tinted(canvas, 0.3f));
+        for (float y = H; y < H + 0.4f; y += ch * 0.8f) put(Vector3{p.x, y0 + y, z1 + 0.06f}, cell, tinted(doorWood, 1.3f), kPipe);   // mât
+        return;
+    }
+    if (trade == world::Trade::Stall) {
+        // --- Étal : comptoir en planches chargé de marchandises, poteaux,
+        // auvent rayé en pente vers l'avant ---
+        static const Color kAwnings[] = {{168, 52, 46, 255}, {58, 112, 70, 255}, {54, 80, 140, 255}, {176, 132, 50, 255}};
+        const Color stripe = pickColor(kAwnings, 31U), cream{214, 200, 166, 255};
+        const float H = p.height, counter = 0.95f;
+        wall(x0, W, y0, counter, z1 + 0.03f, [&](float u, float v) {
+            return HouseCell{v > counter - ch ? kBeam : kPipe, tinted(doorWood, 0.8f + 0.35f * cellRandom(static_cast<int>(u / cw), 0, 137U))};
+        });
+        // Marchandises par tas : pommes, choux, pains, étoffes, fromages.
+        static const Color kGoods[] = {{196, 58, 44, 255}, {110, 160, 64, 255}, {204, 160, 92, 255}, {90, 110, 180, 255}, {220, 186, 70, 255}};
+        static const int kGoodGlyphs[] = {kDot, kClub, kRing, kDiamond, kDot};
+        for (float u = 0.2f; u < W - 0.1f; u += 0.28f) {
+            const int heap = static_cast<int>(world::hash32(seed + static_cast<std::uint32_t>(u / 0.9f) * 7U) % 5U);
+            put(Vector3{x0 + u, y0 + counter + 0.12f + 0.06f * cellRandom(static_cast<int>(u * 10.0f), 2, 139U), z1 - 0.05f}, 0.3f,
+                tinted(kGoods[heap], 0.85f + 0.3f * cellRandom(static_cast<int>(u * 10.0f), 3, 141U)), kGoodGlyphs[heap]);
+        }
+        for (float px : {x0 + 0.08f, x1 - 0.08f}) {
+            for (float y = 0.1f; y < H; y += ch) put(Vector3{px, y0 + y, z1 + 0.06f}, cell, timber, kPipe);
+        }
+        // L'auvent s'arrête au-dessus du comptoir : les marchandises restent visibles d'en haut.
+        const float backY = y0 + H + p.roof, frontY = y0 + H - 0.15f, zb = z0 - 0.1f, zf = z1 - 0.1f;
+        const float span = W + 0.4f;
+        const int columns = std::max(2, static_cast<int>(span / cw));
+        const int rows = std::max(2, static_cast<int>(std::hypot(zf - zb, backY - frontY) / (0.2f * s)));
+        for (int i = 0; i < columns; ++i) {
+            const float u = (static_cast<float>(i) + 0.5f) * span / static_cast<float>(columns);
+            const Color c = (static_cast<int>(u / 0.45f) & 1) == 0 ? stripe : cream;
+            for (int r = 0; r < rows; ++r) {
+                const float t = (static_cast<float>(r) + 0.5f) / static_cast<float>(rows);
+                const Vector3 at{x0 - 0.2f + u, backY + (frontY - backY) * t, zb + (zf - zb) * t};
+                put(towardCamera(at, 0.25f), 0.2f * s * 1.6f, tinted(c, 1.2f + 0.25f * cellRandom(i, r, 149U)), kBlock);
+            }
+            put(towardCamera(Vector3{x0 - 0.2f + u, frontY - 0.12f, zf + 0.02f}, 0.3f), 0.2f * s * 1.6f, tinted(c, 1.1f), kShingle);   // feston
+        }
+        quad(fill, {x0 - 0.2f, frontY, zf}, {x1 + 0.2f, frontY, zf}, {x1 + 0.2f, backY, zb}, {x0 - 0.2f, backY, zb}, tinted(stripe, 0.3f));
+        quad(fill, {x0, y0, z1}, {x1, y0, z1}, {x1, y0 + counter, z1}, {x0, y0 + counter, z1}, tinted(doorWood, 0.3f));
+        quad(shadow, {x0 - 0.2f, frontY, zf}, {x1 + 0.2f, frontY, zf}, {x1 + 0.2f, backY, zb}, {x0 - 0.2f, backY, zb}, WHITE);
+        quad(shadow, {x0, y0, z1}, {x1, y0, z1}, {x1, y0 + counter, z1}, {x0, y0 + counter, z1}, WHITE);
+        return;
+    }
     if (p.building == BuildingType::Tower) {
         // --- Tour ronde ---
         const float r = p.halfX, H = p.height;
@@ -1086,6 +1196,17 @@ void buildGlyphHouse(const world::Prop& p, const std::vector<int>& sym, float k,
                 }
                 HouseCell d;
                 if (p.doorSouth && doorCell(r * 0.5f * PI + (a - 0.5f * PI) * r, v, r * 0.5f * PI, d)) c = d;
+                if (trade == world::Trade::Chapel && !p.bell && front < 0.45f && v > H - 2.1f && v < H - 0.7f) {
+                    c = HouseCell{kBeam, tinted(doorWood, 0.6f)};   // abat-son du clocher
+                }
+                // Beffroi : baie en plein cintre, appui de pierre claire.
+                constexpr float kBay = 1.15f;
+                const float sill = H - 4.7f, spring = H - 2.7f;   // sous l'avancée du toit
+                if (p.bell && front < kBay && v > sill && (v < spring || std::hypot(front, v - spring) < kBay)) {
+                    c = HouseCell{kBlock, Color{16, 14, 13, 255}};
+                } else if (p.bell && front < kBay + 0.2f && v > sill - ch && v <= sill) {
+                    c = HouseCell{kBeam, tinted(stone, 1.3f)};
+                }
                 if (v > H - 0.35f) c = HouseCell{kBeam, tinted(stone, 0.8f)};   // corniche
                 const Vector3 at{p.x + std::cos(a) * (r + 0.03f), y0 + v, p.z + std::sin(a) * (r + 0.03f)};
                 put(at, cell, c.color, c.glyph);
@@ -1106,9 +1227,31 @@ void buildGlyphHouse(const world::Prop& p, const std::vector<int>& sym, float k,
                 put(towardCamera(Vector3{x, base + cone * t, z}, 0.3f), 0.2f * s * 1.6f, c.color, c.glyph);
             }
         }
-        // Girouette : mât et fanion.
-        put(Vector3{p.x, base + cone + 0.35f, p.z + 0.2f}, 0.7f, iron, kPipe);
-        put(Vector3{p.x + 0.22f, base + cone + 0.55f, p.z + 0.2f}, 0.35f, Color{170, 40, 36, 255}, kFlag);
+        // Girouette : mât et fanion ; clocher : une croix.
+        if (trade == world::Trade::Chapel) {
+            put(Vector3{p.x, base + cone + 0.45f, p.z + 0.2f}, 0.9f, Color{196, 170, 110, 255}, kCrucifix);
+        } else {
+            put(Vector3{p.x, base + cone + 0.35f, p.z + 0.2f}, 0.7f, iron, kPipe);
+            put(Vector3{p.x + 0.22f, base + cone + 0.55f, p.z + 0.2f}, 0.35f, Color{170, 40, 36, 255}, kFlag);
+        }
+        // Beffroi : la cloche de bronze pend dans la baie sous son joug de
+        // bois, éclairée à gauche ; lèvre évasée, battant sombre.
+        if (p.bell) {
+            const Color bronze{226, 168, 72, 255};
+            const float zb = p.z + r + 0.08f, top = y0 + H - 2.05f, bh = 1.8f;
+            for (float u = -0.95f; u <= 0.95f; u += cw) put(Vector3{p.x + u, top + 0.12f, zb}, cell, tinted(doorWood, 1.1f), kBeam);
+            const int bellRows = std::max(3, static_cast<int>(bh / ch));
+            for (int j = 0; j < bellRows; ++j) {
+                const float t = (static_cast<float>(j) + 0.5f) / static_cast<float>(bellRows);   // 0 couronne, 1 lèvre
+                const bool lip = t > 0.88f;
+                const float hw = lip ? 0.95f : t < 0.1f ? 0.16f : 0.3f + 0.55f * std::pow(t, 2.2f);   // couronne, flancs qui s'évasent
+                for (float u = -hw + 0.5f * cw; u < hw; u += cw) {
+                    const float lit = (1.55f - 0.75f * (u + hw) / (2.0f * hw)) * (lip ? 1.15f : 1.0f);
+                    put(Vector3{p.x + u, top - t * bh, zb}, cell, tinted(bronze, lit), lip ? kBeam : kBlock);
+                }
+            }
+            put(Vector3{p.x, top - bh - 0.15f, zb}, 0.4f * s, tinted(iron, 0.8f), kDot);
+        }
         // Silhouette et ombre : cylindre et cône.
         const std::vector<Vector2> body{{y0, r}, {y0 + H, r}, {base, r + o}, {base + cone, 0.05f}};
         addLathe(fill, p.x, p.z, body, LatheMode::Solid, tinted(stone, 0.3f));
@@ -1122,20 +1265,83 @@ void buildGlyphHouse(const world::Prop& p, const std::vector<int>& sym, float k,
     const float jetty = twoFloors ? 0.35f : 0.0f;
     const float plinth = 0.9f;   // chaumière : soubassement de pierre
     // Fenêtres : une tous les ~1,8 m, pas devant la porte.
+    // Chapelle : hautes fenêtres en arc (vitraux) ; forge, écurie : aucune
+    // (la forge est ouverte, l'écurie a ses stalles).
     std::vector<Window> windows;
-    for (float wu = 1.0f; wu < W - 0.7f; wu += 1.7f + 0.3f * cellRandom(static_cast<int>(wu * 10.0f), 1, 89U)) {
-        if (p.doorSouth && std::fabs(wu - doorU) < 1.25f) continue;
+    const bool chapel = trade == world::Trade::Chapel, forge = trade == world::Trade::Forge, stable = trade == world::Trade::Stable;
+    const bool tomb = trade == world::Trade::Tomb;   // mausolée : pierre, sans fenêtre, grille de fer
+    for (float wu = 1.0f; wu < W - 0.7f && !forge && !stable && !tomb;
+         wu += chapel ? 1.4f : 1.7f + 0.3f * cellRandom(static_cast<int>(wu * 10.0f), 1, 89U)) {
+        if (p.doorSouth && std::fabs(wu - doorU) < (chapel ? 1.1f : 1.25f)) continue;
+        if (chapel) {
+            windows.push_back(Window{wu, 2.1f, 0.4f, 1.6f});
+            continue;
+        }
         windows.push_back(Window{wu, twoFloors ? 1.35f : 1.4f, 0.55f, 0.7f});
         if (twoFloors) windows.push_back(Window{wu, groundH + 0.5f * upperH + 0.05f, 0.65f, 0.85f});
     }
+    // Vitrail : fenêtre en arc, verres bleus, rouges et dorés, cadre de pierre.
+    auto lancetCell = [&](float u, float v, const Window& wnd, HouseCell& c) {
+        const float du = std::fabs(u - wnd.u), dv = v - wnd.v, half = 0.5f * wnd.w;
+        const float spring = 0.5f * wnd.h - half;
+        const float reach = dv > spring ? std::hypot(du, dv - spring) : du;
+        if (dv < -0.5f * wnd.h - 0.1f || reach > half + 0.1f) return false;
+        if (reach > half || dv < -0.5f * wnd.h) {
+            c = HouseCell{kDark, tinted(stone, 1.25f)};
+            return true;
+        }
+        static const Color kPanes[] = {{110, 140, 230, 255}, {220, 84, 70, 255}, {240, 196, 96, 255}};
+        const int pane = static_cast<int>(cellRandom(static_cast<int>(u / cw), static_cast<int>(v / ch), 157U) * 2.99f);
+        c = HouseCell{kLattice, kPanes[pane]};
+        return true;
+    };
+    // Forge : grande baie ouverte, foyer rougeoyant au fond.
+    const float bayU = 0.3f * W, bayW = std::min(2.2f, 0.55f * W);
+    auto forgeCell = [&](float u, float v, HouseCell& c) {
+        if (u < bayU || u > bayU + bayW || v > 2.2f) return false;
+        if (v > 2.0f) {
+            c = HouseCell{kBeam, timber};   // linteau
+        } else if (v < 0.8f && std::fabs(u - (bayU + 0.5f * bayW)) < 0.6f) {
+            const int i = static_cast<int>(u / cw), j = static_cast<int>(v / ch);
+            c = HouseCell{cellRandom(i, j, 163U) < 0.5f ? kStone : kPlaster, tinted(Color{235, 112, 40, 255}, 0.7f + 0.5f * cellRandom(i, j, 167U))};
+        } else {
+            c = HouseCell{kBlock, Color{26, 20, 16, 255}};
+        }
+        return true;
+    };
+    // Écurie : stalles à porte basse ; un cheval passe la tête dans une sur deux.
+    auto stableCell = [&](float u, float v, HouseCell& c) {
+        if (v > 2.05f) return false;
+        for (float bu = 1.2f; bu < W - 0.9f; bu += 2.2f) {
+            const float du = std::fabs(u - bu);
+            if (du > 0.82f) continue;
+            const int bay = static_cast<int>(bu);
+            if (du > 0.7f || v > 1.93f) c = HouseCell{du > 0.7f ? kPipe : kBeam, timber};
+            else if (v < 1.05f) c = HouseCell{kPipe, tinted(doorWood, 0.8f + 0.3f * cellRandom(static_cast<int>(u / cw), 0, 173U))};
+            else if (du < 0.22f && v > 1.3f && v < 1.75f && cellRandom(bay, 0, 179U) < 0.5f) c = HouseCell{kKnight, Color{132, 92, 58, 255}};
+            else c = HouseCell{kBlock, Color{22, 18, 14, 255}};
+            return true;
+        }
+        return false;
+    };
+    auto plankAt = [&](float u, float v) {
+        if (v < ch * 0.9f || v > p.height - ch * 0.9f) return HouseCell{kBeam, timber};
+        return HouseCell{kPipe, tinted(doorWood, 0.85f + 0.35f * cellRandom(static_cast<int>(u / cw), 0, 151U))};
+    };
     // Façade sud : rez-de-chaussée, puis étage en encorbellement.
     auto facade = [&](float u, float v, bool upper) {
         HouseCell c;
         const float vv = upper ? v + groundH : v;
-        if (!upper && p.doorSouth && doorCell(u, v, doorU, c)) return c;
-        for (const Window& wnd : windows) {
-            if (windowCell(u, vv, wnd, c)) return c;
+        if (!upper && forge) return forgeCell(u, v, c) ? c : stoneAt(u, v);
+        if (!upper && stable) return stableCell(u, v, c) ? c : plankAt(u, v);
+        if (!upper && p.doorSouth && doorCell(u, v, doorU, c)) {
+            if (tomb && c.glyph != kDark) c = HouseCell{kPipe, (static_cast<int>(u / cw) & 1) ? iron : Color{14, 12, 12, 255}};   // grille
+            return c;
         }
+        for (const Window& wnd : windows) {
+            if (chapel ? lancetCell(u, vv, wnd, c) : windowCell(u, vv, wnd, c)) return c;
+        }
+        if (chapel || tomb) return stoneAt(u, v);
         if (upper) return timberAt(u, v, W, upperH);
         if (twoFloors) return stoneAt(u, v);
         return v < plinth ? stoneAt(u, v) : timberAt(u, v - plinth, W, groundH - plinth);
@@ -1246,22 +1452,67 @@ void buildGlyphHouse(const world::Prop& p, const std::vector<int>& sym, float k,
             quad(shadow, {x0, wallTop, eaveZ}, {x1, wallTop, eaveZ}, {x1, wallTop + rise, p.z}, {x0, wallTop + rise, p.z}, WHITE);
         }
         // Cheminée en pierre, près d'un pignon, sortant du faîte.
-        if (cellRandom(0, 0, 103U) < 0.75f) {
+        if (forge || (!chapel && !stable && !tomb && cellRandom(0, 0, 103U) < 0.75f)) {
             const float cx = cellRandom(1, 0, 107U) < 0.5f ? x0 + 0.9f : x1 - 0.9f;
-            const float top = wallTop + rise + 0.9f;
+            const float top = wallTop + rise + (forge ? 1.5f : 0.9f);
             for (float y = wallTop + rise - 0.7f; y < top; y += ch) {
                 for (float dx = -0.22f; dx <= 0.23f; dx += cw) {
-                    const HouseCell c = y > top - ch ? HouseCell{kBeam, tinted(stone, 0.6f)} : stoneAt(dx + 0.3f, y - wallTop);
+                    HouseCell c = y > top - ch ? HouseCell{kBeam, tinted(stone, 0.6f)} : stoneAt(dx + 0.3f, y - wallTop);
+                    if (forge && y > top - ch) c = HouseCell{kStar, Color{255, 150, 60, 255}};   // braises au sommet
                     put(towardCamera(Vector3{cx + dx, y, p.z + 0.35f}, 0.35f), cell, c.color, c.glyph);
                 }
             }
         }
+        // Chapelle, mausolée : croix au milieu du faîte.
+        if (chapel || tomb) put(towardCamera(Vector3{p.x, wallTop + rise + 0.45f, p.z}, 0.35f), 0.8f, Color{196, 170, 110, 255}, kCrucifix);
     }
 
-    // Abords : tonneaux, caisse, lanterne sur un poteau (près de la porte).
-    if (p.doorSouth) {
+    // Abords : tonneaux, caisse, lanterne sur un poteau (près de la porte) ;
+    // forge : enclume, étincelles, baquet ; écurie : foin, abreuvoir ;
+    // enseigne pendue près de la porte (bâtiments de métier, sauf la
+    // chapelle).
+    if (p.doorSouth && forge) {
+        const float ax = x0 + world::forgeBayOffset(p), az = z1 + 1.0f;
+        put(Vector3{ax, y0 + 0.16f, az}, 0.34f, tinted(doorWood, 0.9f), kBlock);   // billot
+        put(Vector3{ax, y0 + 0.42f, az + 0.02f}, 0.36f, Color{96, 98, 108, 255}, kBlock);
+        put(Vector3{ax, y0 + 0.6f, az + 0.04f}, 0.5f, Color{120, 122, 134, 255}, kBeam);   // table de l'enclume
+        for (int i = 0; i < 4; ++i) {
+            put(Vector3{ax + (cellRandom(i, 7, 181U) - 0.5f) * 0.8f, y0 + 0.8f + 0.5f * cellRandom(i, 8, 191U), az + 0.1f}, 0.18f,
+                Color{255, 190, 90, 255}, kStar);
+        }
+        put(Vector3{ax + 1.0f, y0 + 0.3f, az - 0.2f}, 0.55f, tinted(doorWood, 1.2f), kBarrel);   // baquet
+    }
+    if (p.doorSouth && stable) {
+        const Color hay{204, 172, 84, 255};
+        for (int i = 0; i < 14; ++i) {
+            const float hx = (i < 7 ? x0 + 0.5f : x1 - 0.5f) + (cellRandom(i, 9, 193U) - 0.5f) * 0.8f;
+            put(Vector3{hx, y0 + 0.12f + 0.3f * cellRandom(i, 10, 197U), z1 + 0.5f + 0.4f * cellRandom(i, 11, 199U)}, 0.28f,
+                tinted(hay, 0.8f + 0.4f * cellRandom(i, 12, 211U)), (i & 1) ? kComma : kQuote);
+        }
+        for (float u = 1.6f; u < W - 1.6f; u += 0.3f) put(Vector3{x0 + u, y0 + 0.3f, z1 + 0.6f}, 0.34f, tinted(doorWood, 1.1f), kBeam);   // abreuvoir
+    }
+    int signGlyph = -1;
+    Color signColor{230, 190, 80, 255};
+    switch (trade) {
+        case world::Trade::Inn: signGlyph = kClub; signColor = Color{110, 180, 90, 255}; break;   // bouchon de taverne
+        case world::Trade::Forge: signGlyph = kHammers; signColor = Color{200, 202, 212, 255}; break;
+        case world::Trade::Stable: signGlyph = kKnight; signColor = Color{226, 196, 146, 255}; break;
+        case world::Trade::Guild: signGlyph = kLily; break;
+        case world::Trade::Market: signGlyph = kScales; break;
+        case world::Trade::Customs: signGlyph = kAnchor; signColor = Color{190, 200, 222, 255}; break;
+        case world::Trade::Library: signGlyph = kLeaf; signColor = Color{206, 156, 96, 255}; break;
+        default: break;
+    }
+    if (p.doorSouth && signGlyph >= 0) {
+        // Au bout d'une potence, en avant de l'avant-toit (sinon caché d'en haut).
+        const float sx = forge || stable ? x0 + 0.6f : std::min(x0 + doorU + 0.85f, x1 - 0.3f), sy = y0 + 1.95f;
+        for (float dz = 0.15f; dz < 0.95f; dz += 0.2f) put(Vector3{sx, sy + 0.5f, z1 + dz}, 0.3f, Color{90, 90, 98, 255}, kBeam);   // potence de fer
+        put(Vector3{sx, sy, z1 + 0.9f}, 1.0f, Color{58, 40, 26, 255}, kBlock);          // panneau
+        put(Vector3{sx, sy + 0.03f, z1 + 0.96f}, 0.8f, signColor, signGlyph);
+    }
+    if (p.doorSouth && !chapel && !forge && !stable && !tomb) {
         const float zf = z1 + 0.55f;
-        if (cellRandom(2, 0, 109U) < 0.6f) {
+        if (trade == world::Trade::Inn || cellRandom(2, 0, 109U) < 0.6f) {
             const float bx = x0 + doorU + (cellRandom(3, 0, 113U) < 0.5f ? -1.1f : 1.1f);
             put(Vector3{bx, y0 + 0.32f, zf}, 0.6f, tinted(doorWood, 1.3f), kBarrel);
             put(Vector3{bx + 0.45f, y0 + 0.28f, zf + 0.15f}, 0.52f, tinted(doorWood, 1.1f), kBarrel);
@@ -1269,7 +1520,7 @@ void buildGlyphHouse(const world::Prop& p, const std::vector<int>& sym, float k,
         if (cellRandom(4, 0, 127U) < 0.4f) {
             put(Vector3{x0 + 0.5f, y0 + 0.28f, zf}, 0.5f, tinted(doorWood, 1.4f), kCross);
         }
-        if (cellRandom(5, 0, 131U) < 0.5f) {
+        if (trade == world::Trade::Inn || cellRandom(5, 0, 131U) < 0.5f) {
             // Lanterne de porte sur un poteau (sa lumière : LightPoint, même place).
             const float lx = x1 + 0.35f;
             const Color post{150, 110, 72, 255}, ironC{112, 114, 124, 255}, flameC{255, 222, 150, 255};
@@ -1286,6 +1537,330 @@ void buildGlyphHouse(const world::Prop& p, const std::vector<int>& sym, float k,
     }
 }
 
+// Tronçon d'enceinte (PropKind::Wall) : la face tournée vers la caméra en
+// pierre (assises de blocs comme les maisons, continues d'un tronçon à
+// l'autre, plus sombres au pied), meurtrières sur la face extérieure,
+// chemin de ronde dallé, merlons du côté extérieur ; silhouette pleine et
+// ombre. Mur de clôture (plain) : la face, un chaperon de pierre dessus.
+void buildGlyphWall(const world::Prop& p, const std::vector<int>& sym, float k, int lod, std::vector<GlyphInstance>& out,
+                    PropGeometry& fill, PropGeometry& shadow) {
+    if (sym.size() < static_cast<size_t>(kHouseGlyphCount)) return;
+    const Color stone = kStones[p.species % 4U];
+    const std::uint32_t seed = 0x5bd1e995U * (static_cast<std::uint32_t>(p.species) + 1U);
+    auto cellRandom = [&](int a, int b, std::uint32_t salt) { return world::unitFloat(world::hash2(a, b, seed + salt)); };
+    const float s = lod == 0 ? 1.0f : (lod == 1 ? 1.6f : 2.5f);
+    const float cw = 0.15f * s, ch = 0.22f * s, cell = ch * 1.15f;
+    const float ox = std::cos(p.yaw), oz = std::sin(p.yaw);   // vers l'extérieur de la ville
+    const float ax = -oz, az = ox;                              // le long du mur
+    const bool outerSeen = oz >= 0.0f;                          // la face extérieure regarde le sud (la caméra)
+    const float fx = outerSeen ? ox : -ox, fz = outerSeen ? oz : -oz;
+    const float L = 2.0f * p.halfX, T = p.halfZ, H = p.height;
+    const float base = p.y - 0.5f, top = p.y + H;
+    const float u0 = static_cast<float>(p.model) * (L - 0.08f);   // le long de l'enceinte
+    auto at = [&](float u, float w, float y) { return Vector3{p.x + ax * (u - 0.5f * L) + fx * w, y, p.z + az * (u - 0.5f * L) + fz * w}; };
+    auto put = [&](Vector3 at, float size, Color c, int glyph) { emitUpright(out, at, size, c, sym[static_cast<size_t>(glyph)]); };
+    auto towardCamera = [&](Vector3 v, float d) { return Vector3{v.x, v.y + d, v.z + d * k}; };
+    auto stoneAt = [&](float u, float v) {
+        constexpr float kCourse = 0.34f;
+        const int row = static_cast<int>(std::floor(v / kCourse));
+        const float bw = 0.5f + 0.35f * cellRandom(row, 1, 43U);
+        const float uu = u + cellRandom(row, 0, 41U) * 0.6f;
+        const int col = static_cast<int>(std::floor(uu / bw));
+        const float fu = uu - static_cast<float>(col) * bw, fv = v - static_cast<float>(row) * kCourse;
+        if (fu < 0.06f || fv < 0.05f) return HouseCell{kPlaster, tinted(stone, 0.4f)};
+        const float tone = 0.68f + 0.45f * cellRandom(col, row, 47U);
+        return HouseCell{cellRandom(col, row, 53U) < 0.2f ? kStone : kDark, tinted(stone, tone)};
+    };
+    // Bouts gauche et droit à l'écran (x croissant) : même sens que les maisons.
+    const float uLeft = ax >= 0.0f ? 0.0f : L, uRight = L - uLeft;
+
+    if (p.palisade) {
+        // Palissade : pieux de bois serrés (0,26 m), hauteurs inégales, bout
+        // taillé en pointe, deux liens de corde ; silhouette par pieu, ombre.
+        static const Color kWoods[] = {{104, 76, 50, 255}, {92, 70, 52, 255}, {112, 86, 58, 255}, {86, 64, 44, 255}};
+        const Color wood = kWoods[p.species % 4U], rope{150, 128, 88, 255};
+        constexpr float kStake = 0.26f;
+        for (int g = static_cast<int>(std::ceil(u0 / kStake)); static_cast<float>(g) * kStake < u0 + L; ++g) {
+            const float u = (static_cast<float>(g) + 0.5f) * kStake - u0;
+            if (u < 0.0f || u > L) continue;
+            const float hs = H * (0.86f + 0.2f * cellRandom(g, 0, 67U));
+            const float shade = (g & 1) ? 0.8f : 1.0f;
+            for (float v = -0.3f; v < hs; v += ch) {
+                const bool tie = std::fabs(v - 0.3f * H) < 0.5f * ch || std::fabs(v - 0.75f * H) < 0.5f * ch;
+                const float tone = shade * (0.75f + 0.35f * cellRandom(g, static_cast<int>(v / ch) + 9, 71U)) * (v < 0.6f ? 0.75f : 1.0f);
+                put(at(u, T, p.y + v), cell, tie ? rope : tinted(wood, tone), tie ? kBeam : (cellRandom(g, static_cast<int>(v / ch), 73U) < 0.7f ? kPipe : kBlock));
+            }
+            put(towardCamera(at(u, T, p.y + hs + 0.08f), 0.03f), cell, tinted(wood, 1.4f * shade), kTile);   // pointe
+            const float a = u - 0.45f * kStake, b = u + 0.45f * kStake;
+            quad(fill, at(a, T - 0.01f, base), at(b, T - 0.01f, base), at(b, T - 0.01f, p.y + hs), at(a, T - 0.01f, p.y + hs), tinted(wood, 0.3f));
+        }
+        quad(shadow, at(uLeft, T, base), at(uRight, T, base), at(uRight, T, top), at(uLeft, T, top), WHITE);
+        return;
+    }
+    // Mur écroulé (broken) : crête de 20 % à 100 % de la hauteur, continue
+    // d'un tronçon à l'autre (bruit sur la position au sol, maille 1,6 m),
+    // pierres en dents de scie.
+    auto crest = [&](float u) {
+        if (!p.broken) return H;
+        const Vector3 g = at(u, 0.0f, 0.0f);
+        const float gx = g.x / 1.6f, gz = g.z / 1.6f;
+        const int ix = static_cast<int>(std::floor(gx)), iz = static_cast<int>(std::floor(gz));
+        const float tx = gx - static_cast<float>(ix), tz = gz - static_cast<float>(iz);
+        auto n = [&](int a, int b) { return world::unitFloat(world::hash2(a, b, 977U)); };
+        const float v = (n(ix, iz) * (1.0f - tx) + n(ix + 1, iz) * tx) * (1.0f - tz) + (n(ix, iz + 1) * (1.0f - tx) + n(ix + 1, iz + 1) * tx) * tz;
+        const float jag = 0.25f * cellRandom(static_cast<int>(std::floor((u0 + u) / 0.3f)), 7, 79U);
+        return std::min(H * (0.2f + 0.8f * v * v) + jag, H);
+    };
+
+    // Face vue : du pied (sous le sol) au chemin de ronde.
+    const int columns = std::max(1, static_cast<int>(std::lround(L / cw)));
+    const int rows = std::max(1, static_cast<int>(std::lround((H + 0.5f) / ch)));
+    for (int j = 0; j < rows; ++j) {
+        const float v = (static_cast<float>(j) + 0.5f) * (H + 0.5f) / static_cast<float>(rows) - 0.5f;   // depuis le sol
+        for (int i = 0; i < columns; ++i) {
+            const float u = (static_cast<float>(i) + 0.5f) * L / static_cast<float>(columns);
+            const float h = crest(u);
+            if (v > h) continue;
+            HouseCell c = stoneAt(u0 + u, v + 0.5f);
+            const float slit = std::fmod(u0 + u, 3.2f);
+            if (outerSeen && !p.plain && std::fabs(slit - 1.6f) < 0.09f && v > 0.45f * H && v < 0.45f * H + 0.8f) {
+                c = HouseCell{kBlock, Color{18, 16, 14, 255}};   // meurtrière
+            } else if (v < 1.0f) {
+                c.color = tinted(c.color, 0.72f + 0.28f * std::max(v, 0.0f));   // pied plus sombre
+            }
+            if (p.broken && v > h - ch) c = HouseCell{kBlock, tinted(stone, 1.15f)};   // pierres de la cassure
+            else if (v > H - ch) c = HouseCell{kBeam, tinted(stone, 0.85f)};          // cordon sous le chemin de ronde
+            put(at(u, T, p.y + v), cell, c.color, c.glyph);
+        }
+    }
+    if (p.plain) {
+        // Mur de clôture : chaperon de pierre claire sur toute l'épaisseur,
+        // joints tous les 0,6 m ; mur écroulé : dessus de pierres brutes à
+        // la hauteur de la crête. Silhouette pleine et ombre.
+        const int across = std::max(1, static_cast<int>(std::lround(2.0f * T / ch)));
+        for (int j = 0; j < across; ++j) {
+            const float w = -T + (static_cast<float>(j) + 0.5f) * 2.0f * T / static_cast<float>(across);
+            for (int i = 0; i < columns; ++i) {
+                const float u = (static_cast<float>(i) + 0.5f) * L / static_cast<float>(columns);
+                const int capstone = static_cast<int>(std::floor((u0 + u) / 0.6f));
+                const bool joint = !p.broken && u0 + u - static_cast<float>(capstone) * 0.6f < 0.07f;
+                const float tone = joint ? 0.6f : (p.broken ? 0.9f : 1.25f) + 0.3f * cellRandom(capstone + i, j, 65U);
+                put(towardCamera(at(u, w, p.y + crest(u) + 0.08f), 0.04f), cell, tinted(stone, tone),
+                    joint ? kPlaster : (p.broken && cellRandom(i, j, 69U) < 0.4f ? kStone : kBlock));
+            }
+        }
+        const Color dark = tinted(stone, 0.3f);
+        if (p.broken) {   // silhouette et ombre colonne par colonne, sous la crête
+            for (int i = 0; i < columns; ++i) {
+                const float a = static_cast<float>(i) * L / static_cast<float>(columns), b = a + L / static_cast<float>(columns);
+                const float l = ax >= 0.0f ? a : b, r = ax >= 0.0f ? b : a, ht = p.y + crest(0.5f * (a + b));
+                quad(fill, at(l, T, base), at(r, T, base), at(r, T, ht), at(l, T, ht), dark);
+                quad(fill, at(l, T, ht), at(r, T, ht), at(r, -T, ht), at(l, -T, ht), dark);
+                quad(shadow, at(l, T, base), at(r, T, base), at(r, T, ht), at(l, T, ht), WHITE);
+                quad(shadow, at(l, -T, base), at(r, -T, base), at(r, -T, ht), at(l, -T, ht), WHITE);
+            }
+            return;
+        }
+        quad(fill, at(uLeft, T, base), at(uRight, T, base), at(uRight, T, top), at(uLeft, T, top), dark);
+        quad(fill, at(uLeft, T, top), at(uRight, T, top), at(uRight, -T, top), at(uLeft, -T, top), dark);
+        quad(shadow, at(uLeft, T, base), at(uRight, T, base), at(uRight, T, top), at(uLeft, T, top), WHITE);
+        quad(shadow, at(uLeft, -T, base), at(uRight, -T, base), at(uRight, -T, top), at(uLeft, -T, top), WHITE);
+        return;
+    }
+    // Dessus, de l'extérieur vers l'intérieur : merlons (0,5 m), chemin de
+    // ronde dallé, bordure (0,25 m). Vu d'en haut : un pointillé de merlons
+    // clairs, des dalles, un liseré ; w > 0 : côté vu.
+    const float side = outerSeen ? 1.0f : -1.0f;      // signe de l'extérieur en w
+    const float wOut = side * T, merlonD = 0.5f, curbD = 0.25f, merlonH = 0.65f, curbH = 0.3f;
+    const float walkA = wOut - side * merlonD, walkB = -wOut + side * curbD;   // bords du chemin de ronde
+    const Color lit = tinted(stone, 1.45f);   // dessus éclairé par la lune
+    // Dalles de 0,7 m, deux rangées décalées ; joints sombres ; plus sombres
+    // au pied du parapet.
+    const int across = std::max(2, static_cast<int>(std::lround(std::fabs(walkB - walkA) / ch)));
+    for (int j = 0; j < across; ++j) {
+        const float t = (static_cast<float>(j) + 0.5f) / static_cast<float>(across);
+        const float w = walkA + (walkB - walkA) * t;
+        const int lane = t < 0.5f ? 0 : 1;
+        for (int i = 0; i < columns; ++i) {
+            const float u = (static_cast<float>(i) + 0.5f) * L / static_cast<float>(columns);
+            const float along = u0 + u + 0.35f * static_cast<float>(lane);
+            const int flag = static_cast<int>(std::floor(along / 0.7f));
+            const bool joint = along - static_cast<float>(flag) * 0.7f < 0.08f || (j > 0 && j == across / 2);
+            const float tone = joint ? 0.55f : (1.1f + 0.3f * cellRandom(flag, lane, 59U)) * (j == 0 ? 0.8f : 1.0f);
+            put(towardCamera(at(u, w, top), 0.04f), cell, tinted(stone, tone), joint ? kPlaster : (cellRandom(flag, lane, 61U) < 0.3f ? kStone : kDark));
+        }
+    }
+    // Bordure côté ville : dessus clair, face vue si l'intérieur regarde la caméra.
+    const int curbRows = std::max(1, static_cast<int>(std::lround(curbD / ch)));
+    for (int i = 0; i < columns; ++i) {
+        const float u = (static_cast<float>(i) + 0.5f) * L / static_cast<float>(columns);
+        for (int j = 0; j < curbRows; ++j) {
+            const float w = -wOut + side * (static_cast<float>(j) + 0.5f) * curbD / static_cast<float>(curbRows);
+            put(towardCamera(at(u, w, top + curbH), 0.05f), cell, tinted(lit, 0.8f), kBeam);
+        }
+        if (!outerSeen) put(towardCamera(at(u, T, top + 0.5f * curbH), 0.05f), cell, tinted(stone, 0.75f), kStone);
+    }
+    // Merlons : 0,55 m sur 1 m, 0,65 m de haut ; face vue (dans le plan du
+    // mur côté dehors, en retrait côté ville), dessus clair.
+    auto merlon = [&](float u) { return std::fmod(u0 + u + 64.0f, 1.0f) < 0.55f; };
+    const float faceW = outerSeen ? T : walkA;
+    const int merlonRows = std::max(1, static_cast<int>(std::lround(merlonH / ch)));
+    const int capRows = std::max(1, static_cast<int>(std::lround(merlonD / ch)));
+    for (int i = 0; i < columns; ++i) {
+        const float u = (static_cast<float>(i) + 0.5f) * L / static_cast<float>(columns);
+        if (!merlon(u)) continue;
+        for (int j = 0; j < merlonRows; ++j) {
+            const float v = (static_cast<float>(j) + 0.5f) * merlonH / static_cast<float>(merlonRows);
+            const HouseCell c = stoneAt(u0 + u, H + 0.5f + v);
+            put(towardCamera(at(u, faceW, top + v), 0.06f), cell, c.color, c.glyph);
+        }
+        for (int j = 0; j < capRows; ++j) {
+            const float w = wOut - side * (static_cast<float>(j) + 0.5f) * merlonD / static_cast<float>(capRows);
+            put(towardCamera(at(u, w, top + merlonH), 0.07f), cell, tinted(lit, 0.9f + 0.2f * cellRandom(i, j, 63U)), kBlock);
+        }
+    }
+    // Silhouettes des merlons et de la bordure (bouchent les trous entre glyphes).
+    for (float m = std::floor(u0) - u0; m < L; m += 1.0f) {
+        const float ma = std::max(m, 0.0f), mb = std::min(m + 0.55f, L);
+        if (mb <= ma) continue;
+        const float l = ax >= 0.0f ? ma : mb, r = ax >= 0.0f ? mb : ma;
+        quad(fill, at(l, faceW, top), at(r, faceW, top), at(r, faceW, top + merlonH), at(l, faceW, top + merlonH), tinted(stone, 0.3f));
+        quad(fill, at(l, wOut, top + merlonH), at(r, wOut, top + merlonH), at(r, walkA, top + merlonH), at(l, walkA, top + merlonH), tinted(stone, 0.4f));
+    }
+    quad(fill, at(uLeft, -wOut, top + curbH), at(uRight, -wOut, top + curbH), at(uRight, walkB, top + curbH), at(uLeft, walkB, top + curbH), tinted(stone, 0.4f));
+    // Silhouette pleine (face, dessus) et ombre.
+    const Color dark = tinted(stone, 0.3f);
+    quad(fill, at(uLeft, T, base), at(uRight, T, base), at(uRight, T, top), at(uLeft, T, top), dark);
+    quad(fill, at(uLeft, T, top), at(uRight, T, top), at(uRight, -T, top), at(uLeft, -T, top), dark);
+    quad(shadow, at(uLeft, T, base), at(uRight, T, base), at(uRight, T, top), at(uLeft, T, top), WHITE);
+    quad(shadow, at(uLeft, -T, base), at(uRight, -T, base), at(uRight, -T, top), at(uLeft, -T, top), WHITE);
+}
+
+// Tombe (PropKind::Grave) : stèle debout face au sud (la caméra), arrondie,
+// en croix ou en ogive, parfois cassée, une croix gravée ; devant elle, un
+// tertre de terre ou une dalle de pierre bordée. Monument (halfZ = 0) :
+// grande stèle ou obélisque sur un socle à deux marches, gravé de lignes de
+// signes que personne ne sait lire. Silhouette pleine et ombre.
+void buildGlyphGrave(const world::Prop& p, const std::vector<int>& sym, float k, int lod, std::vector<GlyphInstance>& out,
+                     PropGeometry& fill, PropGeometry& shadow) {
+    if (sym.size() < static_cast<size_t>(kHouseGlyphCount)) return;
+    static const Color kSteles[] = {{150, 146, 136, 255}, {128, 128, 124, 255}, {142, 134, 116, 255}, {120, 122, 128, 255}};
+    const Color stone = kSteles[world::hash32(p.seed + 3U) % 4U], earth{72, 58, 44, 255};
+    auto cellRandom = [&](int a, int b, std::uint32_t salt) { return world::unitFloat(world::hash2(a, b, p.seed + salt)); };
+    const float s = lod == 0 ? 1.0f : (lod == 1 ? 1.6f : 2.5f);
+    const float cw = 0.12f * s, ch = 0.18f * s, cell = ch * 1.15f;
+    auto put = [&](Vector3 at, float size, Color c, int glyph) { emitUpright(out, at, size, c, sym[static_cast<size_t>(glyph)]); };
+    auto towardCamera = [&](Vector3 v, float d) { return Vector3{v.x, v.y + d, v.z + d * k}; };
+    const bool monument = p.halfZ <= 0.0f;
+    const float r = p.halfX, W = 2.0f * r, x0 = p.x - r, ground = p.y, zf = p.z + 0.08f;
+    const float y0 = ground + (monument ? 0.6f : 0.0f);   // pied de la stèle (sur le socle)
+    // Hauteur de la stèle cassée : cassure en biais, dentelée.
+    const float H = p.height;
+    auto top = [&](float u) {
+        if (p.broken) return H * (0.45f + 0.25f * u / W) + 0.08f * cellRandom(static_cast<int>(u / cw), 0, 5U);
+        return H;
+    };
+    // Forme : la case (u, v) est-elle dans la stèle ?
+    auto inside = [&](float u, float v) {
+        if (v > top(u)) return false;
+        const float du = std::fabs(u - r);
+        switch (p.species) {
+            case 1:   // croix : fût étroit, traverse aux deux tiers
+                return du < 0.3f * r || (v > 0.55f * H && v < 0.78f * H);
+            case 2:   // ogive : deux arcs qui se rejoignent en pointe
+                return v < H - 1.2f * r || std::hypot(du + 0.4f * r, v - (H - 1.2f * r)) < 1.4f * r;
+            case 3: {   // obélisque : fût qui s'amincit, pyramidion
+                const float w = r * (1.0f - 0.3f * v / H), tip = H - 1.1f * r;
+                return v < tip ? du < w : du < w * (H - v) / (H - tip);
+            }
+            default:  // arrondie
+                return v < H - r || std::hypot(du, v - (H - r)) < r;
+        }
+    };
+    // Stèle : pierre en blocs, plus claire en haut (lune), lichen sombre au pied ; croix gravée.
+    const int columns = std::max(2, static_cast<int>(std::lround(W / cw)));
+    const int rows = std::max(2, static_cast<int>(std::lround(H / ch)));
+    for (int j = 0; j < rows; ++j) {
+        const float v = (static_cast<float>(j) + 0.5f) * H / static_cast<float>(rows);
+        for (int i = 0; i < columns; ++i) {
+            const float u = (static_cast<float>(i) + 0.5f) * W / static_cast<float>(columns);
+            if (!inside(u, v)) continue;
+            const bool edge = !inside(u, v + ch);   // bord du haut, éclairé
+            float tone = 0.75f + 0.35f * cellRandom(i, j, 7U) + 0.35f * v / H;
+            if (v < 0.2f) tone *= 0.7f;
+            int glyph = cellRandom(i, j, 11U) < 0.25f ? kStone : kDark;
+            if (edge) glyph = kBlock, tone += 0.3f;
+            put(Vector3{x0 + u, y0 + v, zf}, cell, tinted(stone, tone), glyph);
+        }
+    }
+    if (monument) {
+        // Inscription : lignes de signes gravés (sombres), mots séparés par
+        // des blancs, du tiers au trois quarts de la hauteur.
+        for (float v = 0.3f * H; v < 0.74f * H && lod < 2; v += 0.3f) {
+            for (float u = 0.2f; u < W - 0.15f; u += 0.22f) {
+                if (!inside(u - 0.15f, v) || !inside(u + 0.15f, v)) continue;
+                const int a = static_cast<int>(u / 0.22f), b = static_cast<int>(v / 0.3f);
+                if (cellRandom(a, b, 29U) < 0.16f) continue;
+                const int rune = kRunes + static_cast<int>(world::hash2(a, b, p.seed + 31U) % static_cast<std::uint32_t>(kRuneCount));
+                put(Vector3{x0 + u, y0 + v, zf + 0.03f}, 0.26f, tinted(stone, 0.3f), rune);
+            }
+        }
+        // Socle : deux marches (face vue, dessus éclairé), plus étroites en montant.
+        for (int step = 0; step < 2; ++step) {
+            const float half = r + 0.7f - 0.35f * static_cast<float>(step), front = p.z + 0.7f - 0.3f * static_cast<float>(step), back = p.z - 0.5f;
+            const float ya = ground + 0.3f * static_cast<float>(step), yb = ya + 0.3f;
+            for (float u = -half + 0.5f * cw; u < half; u += cw) {
+                for (float y = ya + 0.5f * ch; y < yb; y += ch) {
+                    put(Vector3{p.x + u, y, front}, cell, tinted(stone, 0.7f + 0.25f * cellRandom(static_cast<int>(u / cw), step, 37U)), kDark);
+                }
+                for (float z = back + 0.5f * ch; z < front; z += ch) {
+                    const bool edge = z > front - ch;
+                    put(towardCamera(Vector3{p.x + u, yb, z}, 0.02f), cell, tinted(stone, edge ? 1.4f : 1.1f), edge ? kBeam : kBlock);
+                }
+            }
+            const Color dark = tinted(stone, 0.3f);
+            quad(fill, {p.x - half, ya, front}, {p.x + half, ya, front}, {p.x + half, yb, front}, {p.x - half, yb, front}, dark);
+            quad(fill, {p.x - half, yb, front}, {p.x + half, yb, front}, {p.x + half, yb, back}, {p.x - half, yb, back}, dark);
+            quad(shadow, {p.x - half, ya, front}, {p.x + half, ya, front}, {p.x + half, yb, front}, {p.x - half, yb, front}, WHITE);
+        }
+    } else if (p.species != 1 && !p.broken) {
+        put(Vector3{p.x, y0 + 0.62f * H, zf + 0.03f}, 0.38f * s, tinted(stone, 0.45f), kCrucifix);
+    }
+    // Tombe : tertre bombé de terre (herbes rares) ou dalle bordée.
+    const bool slab = world::hash32(p.seed + 13U) % 3U == 0U;
+    const float za = p.z + 0.15f, zb = p.z + p.halfZ, xa = x0 - 0.05f, xb = x0 + W + 0.05f;
+    const int across = std::max(2, static_cast<int>(std::lround((xb - xa) / cw)));
+    const int along = monument ? 0 : std::max(2, static_cast<int>(std::lround((zb - za) / ch)));
+    for (int j = 0; j < along; ++j) {
+        const float t = (static_cast<float>(j) + 0.5f) / static_cast<float>(along);
+        const float z = za + (zb - za) * t;
+        for (int i = 0; i < across; ++i) {
+            const float q = (static_cast<float>(i) + 0.5f) / static_cast<float>(across);
+            const float x = xa + (xb - xa) * q;
+            if (slab) {
+                const bool border = i == 0 || i == across - 1 || j == 0 || j == along - 1;
+                const float tone = border ? 1.25f : 0.8f + 0.25f * cellRandom(i, j, 17U);
+                put(towardCamera(Vector3{x, y0 + 0.12f, z}, 0.02f), cell * 0.9f, tinted(stone, tone), border ? kBeam : kStone);
+            } else {
+                const float hump = 0.16f * std::sin(PI * q) * std::sin(PI * std::min(t * 1.3f, 1.0f));
+                const float tone = 0.8f + 0.45f * cellRandom(i, j, 19U) + 1.2f * hump;
+                const bool weed = cellRandom(i, j, 23U) < 0.12f;
+                put(towardCamera(Vector3{x, y0 + 0.04f + hump, z}, 0.02f), cell * 0.9f,
+                    weed ? Color{70, 98, 56, 255} : tinted(earth, tone), weed ? kQuote : kComma);
+            }
+        }
+    }
+    // Silhouettes pleines (bouchent les trous entre les glyphes) et ombre de la stèle.
+    const float body = p.broken ? 0.45f * H : (p.species == 1 ? H : p.species == 3 ? H - 1.1f * r : H - 0.6f * r);
+    const float shaftL = p.species == 1 ? p.x - 0.3f * r : x0, shaftR = p.species == 1 ? p.x + 0.3f * r : x0 + W;
+    const Color dark = tinted(stone, 0.3f);
+    quad(fill, {shaftL, y0, zf - 0.01f}, {shaftR, y0, zf - 0.01f}, {shaftR, y0 + body, zf - 0.01f}, {shaftL, y0 + body, zf - 0.01f}, dark);
+    if (p.species == 1 && !p.broken) quad(fill, {x0, y0 + 0.57f * H, zf - 0.01f}, {x0 + W, y0 + 0.57f * H, zf - 0.01f}, {x0 + W, y0 + 0.76f * H, zf - 0.01f}, {x0, y0 + 0.76f * H, zf - 0.01f}, dark);
+    const float lid = slab ? 0.1f : 0.03f;
+    if (!monument) quad(fill, {xa, y0 + lid, zb}, {xb, y0 + lid, zb}, {xb, y0 + lid, za}, {xa, y0 + lid, za}, slab ? tinted(stone, 0.35f) : tinted(earth, 0.45f));
+    quad(shadow, {x0, y0, zf}, {x0 + W, y0, zf}, {x0 + W, y0 + body, zf}, {x0, y0 + body, zf}, WHITE);
+}
+
 // Lampadaire : poteau (|), potence (-), lanterne (# éclairé sous un
 // chapeau ^). Sa lumière vient de la carte de lumière (LightPoint).
 void buildLampPost(const world::Prop& p, const std::vector<int>& sym, std::vector<GlyphInstance>& out, PropGeometry& shadow) {
@@ -1294,18 +1869,7 @@ void buildLampPost(const world::Prop& p, const std::vector<int>& sym, std::vecto
     // Glyphe debout en (x, y, z) relatifs au pied ; flex > 0 : plie au vent
     // (flammes).
     auto put = [&](float x, float y, float z, float size, Color c, int glyph, float flex = 0.0f) {
-        GlyphInstance g;
-        g.x = p.x + x;
-        g.y = p.y + y;
-        g.z = p.z + z;
-        g.size = size;
-        setRotation(g, QuaternionIdentity());
-        g.r = c.r;
-        g.g = c.g;
-        g.b = c.b;
-        g.a = static_cast<unsigned char>(std::lround(std::clamp(flex, 0.0f, 1.0f) * 255.0f));
-        g.glyph = static_cast<float>(sym[static_cast<size_t>(glyph)]);
-        out.push_back(g);
+        emitUpright(out, Vector3{p.x + x, p.y + y, p.z + z}, size, c, sym[static_cast<size_t>(glyph)], flex);
     };
     std::uint32_t state = p.seed ^ 0x6a09e667U;
     auto rnd = [&state]() {
@@ -1575,7 +2139,16 @@ void buildDecorCluster(const DecorRecipe& r, const std::vector<int>& glyphs, con
 }  // namespace
 
 std::vector<int> glyphIndices(const std::string& symbols, const GlyphAtlas& atlas) {
-    return atlasIndices(symbols, atlas);
+    int count = 0;
+    int* codepoints = LoadCodepoints(symbols.c_str(), &count);
+    std::vector<int> indices;
+    for (int i = 0; i < count; ++i) {
+        const int index = atlas.indexOf(codepoints[i]);
+        if (index >= 0) indices.push_back(index);
+        else TraceLog(LOG_WARNING, "GLYPHS: U+%04X not in atlas", codepoints[i]);
+    }
+    UnloadCodepoints(codepoints);
+    return indices;
 }
 
 const char* houseSymbols() {
@@ -1616,22 +2189,25 @@ GroundGlyphs buildGroundChunk(const GroundContext& ctx, float x0, float z0, floa
             }
             continue;
         }
-        // Maison : tout son rectangle.
-        if (p.kind == world::PropKind::Building) {
+        // Maison : tout son rectangle ; tombe : de la stèle au bout du tertre.
+        if (p.kind == world::PropKind::Building || p.kind == world::PropKind::Grave) {
+            const bool grave = p.kind == world::PropKind::Grave;
             for (int j = 0; j < occupancySide; ++j) {
                 for (int i = 0; i < occupancySide; ++i) {
                     const float x = x0 + (static_cast<float>(i) + 0.5f) * kOccupancyCell;
                     const float z = z0 + (static_cast<float>(j) + 0.5f) * kOccupancyCell;
-                    if (world::insideBuilding(p, x, z, 0.1f)) occupied[static_cast<size_t>(j) * occupancySide + i] = 1;
+                    const bool inside = grave ? std::fabs(x - p.x) < p.halfX + 0.15f && z > p.z - 0.15f && z < p.z + p.halfZ
+                                              : world::insideBuilding(p, x, z, 0.1f);
+                    if (inside) occupied[static_cast<size_t>(j) * occupancySide + i] = 1;
                 }
             }
             continue;
         }
         // Seulement 70 % du rayon des rochers : à leur pied (plus étroits au
         // ras du sol), l'herbe pousse.
-        const float r = p.kind == world::PropKind::Tree    ? p.trunk * 1.3f
-                        : p.kind == world::PropKind::Stump ? p.radius
-                                                           : p.radius * 0.7f;
+        const float r = p.kind == world::PropKind::Tree                                          ? p.trunk * 1.3f
+                        : p.kind == world::PropKind::Stump || p.kind == world::PropKind::Wall ? p.radius
+                                                                                                  : p.radius * 0.7f;
         const int i0 = std::max(static_cast<int>(std::floor((p.x - r - x0) / kOccupancyCell)), 0);
         const int i1 = std::min(static_cast<int>(std::floor((p.x + r - x0) / kOccupancyCell)), occupancySide - 1);
         const int j0 = std::max(static_cast<int>(std::floor((p.z - r - z0) / kOccupancyCell)), 0);
@@ -1678,8 +2254,8 @@ GroundGlyphs buildGroundChunk(const GroundContext& ctx, float x0, float z0, floa
     // Niveau de détail : au loin, le pas de la grille double (4 fois moins
     // de glyphes) et les glyphes doublent de taille : la surface couverte
     // reste la même, pas de changement de teinte d'un niveau à l'autre.
-    // Brins debout : seulement au niveau 0 (le shader les efface en fondu
-    // entre 28 et 42 m, avant la frontière avec le niveau 1).
+    // Brins debout : seulement au niveau 0 (en vue 3D, le shader les efface en
+    // fondu entre 28 et 42 m, avant la frontière avec le niveau 1).
     const float spacingScale = lod == 0 ? 1.0f : (lod == 1 ? 2.0f : 4.0f);
     const float flatSizeScale = spacingScale;   // même couverture du sol à chaque niveau
     const float uprightSizeScale = 1.0f;
@@ -1712,7 +2288,7 @@ GroundGlyphs buildGroundChunk(const GroundContext& ctx, float x0, float z0, floa
             }
         }
         // Les hauteurs un peu plus claires : le plateau se détache du bas.
-        return shade * (1.0f + 0.07f * h);
+        return shade * (1.0f + 0.07f * std::min(h, 3.0f));
     };
     // Grille du relief de la zone (cases de 25 cm) : hauteur, pente et
     // lumière calculées une fois par nœud, puis interpolées pour chaque
@@ -1756,6 +2332,7 @@ GroundGlyphs buildGroundChunk(const GroundContext& ctx, float x0, float z0, floa
         const std::vector<int>* glyphs;
         std::uint32_t variant;
         bool path = false;   // terre battue : là où passe un sentier (herbe ou sable)
+        bool paved = false;  // (path) pavés : rues des capitales seulement ; terre battue : ailleurs
     };
     const Layer layers[] = {
         {world::Ground::Sand, &ctx.materials.sand, &ctx.sandGlyphs, 0},
@@ -1763,6 +2340,7 @@ GroundGlyphs buildGroundChunk(const GroundContext& ctx, float x0, float z0, floa
         {world::Ground::Grass, &ctx.materials.grass, &ctx.grassGlyphs, 0},
         {world::Ground::Grass, &ctx.materials.blades, &ctx.bladeGlyphs, 1},
         {world::Ground::Grass, &ctx.materials.path.ground, &ctx.pathGlyphs, 2, true},
+        {world::Ground::Grass, &ctx.materials.path.paving, &ctx.pavingGlyphs, 3, true, true},
     };
 
     // Sentiers : grille de 50 cm (le tracé est un bruit coûteux), interpolée.
@@ -1987,8 +2565,10 @@ GroundGlyphs buildGroundChunk(const GroundContext& ctx, float x0, float z0, floa
                     // Terre battue : d'autant plus dense qu'on est au milieu du sentier.
                     if (island.coastDistance(x, z) >= 0.0f) continue;
                     if (caseRandom(h, 7) >= pathAt(x, z)) continue;
+                    if (island.pavedAt(x, z) != layer.paved) continue;
                 } else {
-                    if (island.groundAt(x, z, node.biome) != ground) continue;
+                    // Bord des plages en dégradé : ± 20 % de leur largeur.
+                    if (island.groundAt(x, z, node.biome, (caseRandom(h, 11) - 0.5f) * 0.4f) != ground) continue;
                     // Sur un sentier, l'herbe s'éclaircit (piétinée).
                     if (ground == world::Ground::Grass && anyPath && caseRandom(h, 7) < pathAt(x, z) * 0.92f) continue;
                 }
@@ -2131,11 +2711,18 @@ GroundGlyphs buildGroundChunk(const GroundContext& ctx, float x0, float z0, floa
             if (p.kind == world::PropKind::Tree) {
                 const size_t species = std::min<size_t>(p.species, ctx.materials.trees.size() - 1);
                 const TreeKit kit{ctx.leafGlyphs[species], ctx.trunkGlyphs[species], ctx.lineGlyphs,
-                                  Vector3Normalize(ctx.materials.light.moonDirection), ctx.viewHeightScale};
+                                  Vector3Normalize(ctx.materials.light.moonDirection), ctx.viewHeightScale, ctx.textLeaves};
                 const size_t first = result.trees.size();
                 const size_t firstFill = result.treeFill.colors.size();
                 buildTree(p, ctx.materials.trees[species], kit, lod, result.trees, result.treeShadow, result.treeFill);
                 for (size_t i = first; i < result.trees.size(); ++i) result.trees[i].y += p.y;   // sur le relief
+                // Masses de feuillage : la hauteur au-dessus du pied, dans la
+                // longueur de la normale (balancement, shaders/tree_fill.vs).
+                for (size_t i = firstFill; i < result.treeFill.colors.size(); ++i) {
+                    if (result.treeFill.colors[i].a == 255) continue;
+                    Vector3& n = result.treeFill.normals[i];
+                    n = Vector3Scale(n, 1.0f + std::max(result.treeFill.positions[i].y - p.y, 0.0f));
+                }
                 const Vector3 t = treeTint(p.x, p.z);
                 if (!isPlain(t)) {
                     for (size_t i = first; i < result.trees.size(); ++i) tint(result.trees[i], t);
@@ -2145,6 +2732,10 @@ GroundGlyphs buildGroundChunk(const GroundContext& ctx, float x0, float z0, floa
                 buildLampPost(p, ctx.houseGlyphs, result.trees, result.treeShadow);
             } else if (p.kind == world::PropKind::Building && ctx.materials.map.houseStyle == MapStyle::HouseStyle::Glyphs) {
                 buildGlyphHouse(p, ctx.houseGlyphs, ctx.viewHeightScale, lod, result.trees, result.treeFill, result.treeShadow);
+            } else if (p.kind == world::PropKind::Wall) {
+                buildGlyphWall(p, ctx.houseGlyphs, ctx.viewHeightScale, lod, result.trees, result.treeFill, result.treeShadow);
+            } else if (p.kind == world::PropKind::Grave) {
+                buildGlyphGrave(p, ctx.houseGlyphs, ctx.viewHeightScale, lod, result.trees, result.treeFill, result.treeShadow);
             } else if (p.kind == world::PropKind::Stump || p.kind == world::PropKind::Log) {
                 buildWood(p, ctx.materials.wood, ctx.barkGlyphs, ctx.ringGlyphs, ctx.logGlyphs,
                           ctx.materials.light.moonDirection, result.trees, result.treeShadow);

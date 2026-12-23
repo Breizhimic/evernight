@@ -51,6 +51,7 @@ bool WaterSurface::load(const std::string& vertexPath, const std::string& fragme
     locMaskRect_ = GetShaderLocation(shader_, "maskRect");
     locTime_ = GetShaderLocation(shader_, "time");
     locRainSplash_ = GetShaderLocation(shader_, "rainSplash");
+    locMoonLight_ = GetShaderLocation(shader_, "moonLight");
     locCellSize_ = GetShaderLocation(shader_, "cellSize");
     locCellInAtlas_ = GetShaderLocation(shader_, "cellInAtlas");
     locPixelsPerMeter_ = GetShaderLocation(shader_, "pixelsPerMeter");
@@ -74,7 +75,10 @@ bool WaterSurface::load(const std::string& vertexPath, const std::string& fragme
     locRingWidth_ = GetShaderLocation(shader_, "ringWidth");
     locRingBrightness_ = GetShaderLocation(shader_, "ringBrightness");
     locRingGlyphs_ = GetShaderLocation(shader_, "ringGlyphs");
-    locWaterLevel_ = GetShaderLocation(shader_, "waterLevel");
+    locWake_ = GetShaderLocation(shader_, "wake");
+    locWakeBox_ = GetShaderLocation(shader_, "wakeBox");
+    locWakeLife_ = GetShaderLocation(shader_, "wakeLife");
+    locWakeWidth_ = GetShaderLocation(shader_, "wakeWidth");
     locBodyId_ = GetShaderLocation(shader_, "bodyId");
     locShoreNoise_ = GetShaderLocation(shader_, "shoreNoise");
     locBodyMask_ = GetShaderLocation(shader_, "waterBody");
@@ -98,9 +102,9 @@ bool WaterSurface::load(const std::string& vertexPath, const std::string& fragme
 }
 
 void WaterSurface::build(const world::Island& island) {
-    // Masque : pour chaque texel, la distance à la côte (m) ramenée à 0..1,
-    // côte à 0.5 : masque = 0.5 + distance / kMaskMeters. Le filtrage
-    // bilinéaire de la texture donne une côte lisse entre les texels.
+    // Masque : pour chaque texel, la distance lisse à la côte (m). Le filtrage
+    // bilinéaire de la texture donne une côte lisse entre les texels ; le
+    // shader la ramène à 0..1 (côte à 0,5) avec kMaskMeters.
     constexpr float kMaskMeters = 32.0f;   // eau « au large » à 16 m de la côte (écume, fond)
     const world::Bounds b = island.bounds();
     const float w = b.x1 - b.x0, d = b.z1 - b.z0;
@@ -156,13 +160,12 @@ void WaterSurface::build(const world::Island& island) {
     };
     std::vector<float> vertices;
     quad(vertices, b.x0 - margin, b.z0 - margin, b.x1 + margin, b.z1 + margin, 0.0f);
-    levels_.assign(1, 0.0f);
     const std::vector<world::WaterBody>& bodies = island.waterBodies();
     for (size_t i = 1; i < bodies.size(); ++i) {
         const world::Bounds& r = bodies[i].bounds;
         quad(vertices, r.x0, r.z0, r.x1, r.z1, bodies[i].level);
-        levels_.push_back(bodies[i].level);
     }
+    bodies_ = static_cast<int>(vertices.size() / 18);   // 6 sommets de 3 nombres par rectangle
     if (vao_ != 0) rlUnloadVertexArray(vao_);
     if (vbo_ != 0) rlUnloadVertexBuffer(vbo_);
     vao_ = rlLoadVertexArray();
@@ -176,22 +179,23 @@ void WaterSurface::build(const world::Island& island) {
     // Rivières : un ruban par rivière, à son niveau (qui descend vers
     // l'aval). En travers : bord, axe, bord ; distance à la berge = demi-
     // largeur - écart à l'axe (exacte, linéaire de chaque côté), négative
-    // sous la berge (le ruban la dépasse d'1 m : pas de fente). Sommets
+    // sous la berge : le ruban la dépasse, et le shader y ajoute le bruit qui
+    // la rend irrégulière (pas de fente, pas de bord droit). Sommets
     // décalés le long de la normale moyenne des deux segments voisins
-    // (coins en onglet : pas de trou dans les virages).
+    // (coins en onglet : pas de trou dans les virages). Bouts en demi-cercle,
+    // comme le lit.
     if (riverVao_ != 0) rlUnloadVertexArray(riverVao_);
     if (riverVbo_ != 0) rlUnloadVertexBuffer(riverVbo_);
     riverVao_ = riverVbo_ = 0;
     riverVertices_ = 0;
     if (const world::RiverNetwork* rivers = island.rivers()) {
-        constexpr float kOverlap = 1.0f;
         std::vector<float> data;
         const float speed = rivers->flowSpeed();
         for (const world::RiverNetwork::Polyline& line : rivers->rivers()) {
             const size_t n = line.x.size();
             if (n < 2) continue;
             struct Column {
-                float lx, lz, rx, rz, cx, cz, y, half, fx, fz, overlap;
+                float lx, lz, rx, rz, cx, cz, y, half, fx, fz, overlap, rough;
             };
             std::vector<Column> cols(n);
             for (size_t i = 0; i < n; ++i) {
@@ -206,22 +210,31 @@ void WaterSurface::build(const world::Island& island) {
                 if (Vector2Length(tangent) < 0.5f) tangent = next;
                 const float miter = 1.0f / std::max(Vector2DotProduct(tangent, next), 0.5f);
                 const Vector2 normal{-tangent.y, tangent.x};
-                // Débord sous la berge : moindre pour un filet d'eau (près
-                // d'une source), sinon le ruban paraît large d'au moins 2 m.
-                const float overlap = std::min(kOverlap, 0.15f + 0.5f * line.halfWidth[i]);
+                // Débord sous la berge : au-delà de la plus grande avancée de
+                // l'eau et des 30 cm où le shader s'arrête.
+                const float rough = world::RiverNetwork::roughness(line.halfWidth[i]);
+                const float overlap = rough + 0.35f;
                 const float reach = (line.halfWidth[i] + overlap) * miter;
-                // Bouts : le lit (eau pour le sol) finit en demi-cercle d'une
-                // demi-largeur au-delà du dernier point ; le ruban le couvre
-                // (sinon, sol d'eau sans eau : tache sombre).
-                const float push = i == 0 ? -line.halfWidth[i] : (i + 1 == n ? line.halfWidth[i] : 0.0f);
-                const float cx = line.x[i] + tangent.x * push, cz = line.z[i] + tangent.y * push;
+                const float cx = line.x[i], cz = line.z[i];
                 cols[i] = Column{cx - normal.x * reach, cz - normal.y * reach, cx + normal.x * reach, cz + normal.y * reach,
-                                 cx, cz, line.level[i], line.halfWidth[i], tangent.x * speed, tangent.y * speed, overlap};
+                                 cx, cz, line.level[i], line.halfWidth[i], tangent.x * speed, tangent.y * speed, overlap, rough};
             }
             auto put = [&](float x, float z, const Column& c, float bank) {
-                const float v[] = {x, c.y, z, bank, c.fx, c.fz};
+                const float v[] = {x, c.y, z, bank, c.fx, c.fz, c.rough};
                 data.insert(data.end(), std::begin(v), std::end(v));
             };
+            for (const Column* c : {&cols.front(), &cols.back()}) {   // demi-cercle autour du premier et du dernier point
+                const float start = std::atan2(c->lz - c->cz, c->lx - c->cx), turn = c == &cols.front() ? -PI : PI;
+                const float reach = c->half + c->overlap;
+                constexpr int kSides = 12;
+                for (int k = 0; k < kSides; ++k) {
+                    put(c->cx, c->cz, *c, c->half);
+                    for (const int e : {k, k + 1}) {
+                        const float a = start + turn * static_cast<float>(e) / kSides;
+                        put(c->cx + std::cos(a) * reach, c->cz + std::sin(a) * reach, *c, -c->overlap);
+                    }
+                }
+            }
             for (size_t i = 0; i + 1 < n; ++i) {
                 const Column& p = cols[i];
                 const Column& q = cols[i + 1];
@@ -232,9 +245,9 @@ void WaterSurface::build(const world::Island& island) {
                 put(q.cx, q.cz, q, q.half); put(p.rx, p.rz, p, -p.overlap); put(q.rx, q.rz, q, -q.overlap);
             }
         }
-        riverVertices_ = static_cast<int>(data.size() / 6);
+        riverVertices_ = static_cast<int>(data.size() / 7);
         if (riverVertices_ > 0) {
-            constexpr int kStride = 6 * sizeof(float);
+            constexpr int kStride = 7 * sizeof(float);
             riverVao_ = rlLoadVertexArray();
             rlEnableVertexArray(riverVao_);
             riverVbo_ = rlLoadVertexBuffer(data.data(), static_cast<int>(data.size() * sizeof(float)), false);
@@ -244,6 +257,8 @@ void WaterSurface::build(const world::Island& island) {
             rlEnableVertexAttribute(1);
             rlSetVertexAttribute(2, 2, RL_FLOAT, false, kStride, 4 * sizeof(float));
             rlEnableVertexAttribute(2);
+            rlSetVertexAttribute(3, 1, RL_FLOAT, false, kStride, 6 * sizeof(float));
+            rlEnableVertexAttribute(3);
             rlDisableVertexArray();
             rlDisableVertexBuffer();
         }
@@ -332,6 +347,7 @@ void WaterSurface::draw(const GlyphAtlas& atlas, float time) const {
     rlSetUniform(locMaskRect_, &maskRect_, RL_SHADER_UNIFORM_VEC4, 1);
     rlSetUniform(locTime_, &time, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locRainSplash_, &rainSplash, RL_SHADER_UNIFORM_FLOAT, 1);
+    rlSetUniform(locMoonLight_, &moonLight, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locCellSize_, &style_.cellSize, RL_SHADER_UNIFORM_VEC2, 1);
     // Taille des cases à l'écran : projection (1 / tan(fov / 2)) et hauteur
     // de l'image ; cases à la même échelle que celles du personnage.
@@ -359,6 +375,19 @@ void WaterSurface::draw(const GlyphAtlas& atlas, float time) const {
     rlSetUniform(locRingWidth_, &style_.ringWidth, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locRingBrightness_, &style_.ringBrightness, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locRingGlyphs_, ringGlyphs_, RL_SHADER_UNIFORM_FLOAT, 2);
+    // Boîte du sillage (bras du V au plus large, + un segment) : le shader ne
+    // parcourt le chemin que pour les cases dedans.
+    Vector4 wakeBox{1e9f, 1e9f, -1e9f, -1e9f};
+    for (const Vector4& p : wake) {
+        if (p.w <= 0.0f || time - p.z > kWakeLife) continue;
+        const float r = wakeWidth + 0.36f * p.w * kWakeLife + 3.0f;
+        wakeBox = Vector4{std::min(wakeBox.x, p.x - r), std::min(wakeBox.y, p.y - r), std::max(wakeBox.z, p.x + r), std::max(wakeBox.w, p.y + r)};
+    }
+    const float wakeLife = kWakeLife;
+    rlSetUniform(locWake_, wake.data(), RL_SHADER_UNIFORM_VEC4, kWakePoints);
+    rlSetUniform(locWakeBox_, &wakeBox, RL_SHADER_UNIFORM_VEC4, 1);
+    rlSetUniform(locWakeLife_, &wakeLife, RL_SHADER_UNIFORM_FLOAT, 1);
+    rlSetUniform(locWakeWidth_, &wakeWidth, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locCellInAtlas_, cellInAtlas, RL_SHADER_UNIFORM_VEC2, 1);
     rlSetUniform(locRamp_, ramp_.data(), RL_SHADER_UNIFORM_FLOAT, static_cast<int>(ramp_.size()));
     rlSetUniform(locRampCount_, &rampCount, RL_SHADER_UNIFORM_FLOAT, 1);
@@ -383,16 +412,14 @@ void WaterSurface::draw(const GlyphAtlas& atlas, float time) const {
     rlDisableBackfaceCulling();
     if (softEdges) beginSoftEdges();
     rlEnableVertexArray(vao_);
-    // Une étendue d'eau à la fois : son niveau, son numéro (le shader
-    // abandonne les points où le masque en indique une autre).
+    // Une étendue d'eau à la fois : son numéro (le shader abandonne les points
+    // où le masque en indique une autre).
     const float planes = 0.0f, ribbons = 1.0f;
     rlSetUniform(locRiverMode_, &planes, RL_SHADER_UNIFORM_FLOAT, 1);
-    for (size_t body = 0; body < levels_.size(); ++body) {
-        const float level = levels_[body];
+    for (int body = 0; body < bodies_; ++body) {
         const float id = static_cast<float>(body);
-        rlSetUniform(locWaterLevel_, &level, RL_SHADER_UNIFORM_FLOAT, 1);
         rlSetUniform(locBodyId_, &id, RL_SHADER_UNIFORM_FLOAT, 1);
-        rlDrawVertexArray(static_cast<int>(body) * 6, 6);
+        rlDrawVertexArray(body * 6, 6);
     }
     rlDisableVertexArray();
     // Rivières : après la mer et les lacs (elles passent par-dessus à leur

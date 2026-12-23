@@ -1,5 +1,7 @@
 #include "core/inventory_screen.h"
 
+#include "core/ui_common.h"
+
 #include <raymath.h>
 
 #include <algorithm>
@@ -10,24 +12,7 @@ namespace core {
 
 namespace {
 
-// Couleurs : celles du menu (or pâli sur fond de nuit).
-const Color kGold{200, 176, 120, 255};
-const Color kTitle{240, 220, 170, 255};
-const Color kText{214, 204, 184, 255};
-const Color kDim{150, 140, 122, 255};
-const Color kFaint{96, 90, 80, 255};
 const Color kGood{130, 200, 120, 255};
-const Color kBad{220, 110, 90, 255};
-const Color kNote{226, 196, 130, 255};
-
-Color rarityColor(int rarity) {
-    switch (rarity) {
-        case 1: return Color{110, 170, 100, 255};
-        case 2: return Color{96, 146, 214, 255};
-        case 3: return Color{176, 110, 214, 255};
-        default: return Color{92, 86, 76, 255};
-    }
-}
 
 const char* const kTabs[] = {"Tout", "Armes", "Armures", "À utiliser", "Divers"};
 constexpr int kTabCount = 5;
@@ -40,9 +25,10 @@ struct SlotPlace {
     int row;
 };
 constexpr SlotPlace kPlaces[] = {
-    {Slot::Head, 0, 0},     {Slot::Cape, 0, 1},  {Slot::Chest, 0, 2}, {Slot::Hands, 0, 3},   {Slot::Legs, 0, 4},
-    {Slot::Feet, 0, 5},     {Slot::Neck, 1, 0},  {Slot::Ring1, 1, 1}, {Slot::Ring2, 1, 2},   {Slot::MainHand, 1, 3},
-    {Slot::OffHand, 1, 4},  {Slot::Quick1, 2, 0}, {Slot::Quick2, 2, 1}, {Slot::Quick3, 2, 2}, {Slot::Quick4, 2, 3},
+    // (Jambes : aucun objet ne s'y porte, pas de case)
+    {Slot::Head, 0, 0},     {Slot::Cape, 0, 1},   {Slot::Chest, 0, 2},  {Slot::Hands, 0, 3},    {Slot::Feet, 0, 4},
+    {Slot::Neck, 1, 0},     {Slot::Ring1, 1, 1},  {Slot::Ring2, 1, 2},  {Slot::MainHand, 1, 3}, {Slot::OffHand, 1, 4},
+    {Slot::Quick1, 2, 0},   {Slot::Quick2, 2, 1}, {Slot::Quick3, 2, 2}, {Slot::Quick4, 2, 3},
 };
 
 // Case vide : silhouette sombre d'un objet qui s'y porte (rappelle à quoi elle sert).
@@ -76,34 +62,18 @@ bool InventoryScreen::load(const std::string& fontPath, const std::string& iconD
     unload();
     icons_.assign(static_cast<size_t>(catalog.size()), Texture2D{});
     for (int i = 0; i < catalog.size(); ++i) {
-        const std::string path = iconDir + "/" + catalog[i].id + ".png";
+        const std::string path = iconDir + "/" + catalog[i].base + ".png";
         if (!FileExists(path.c_str())) continue;
         icons_[static_cast<size_t>(i)] = LoadTexture(path.c_str());
         SetTextureFilter(icons_[static_cast<size_t>(i)], TEXTURE_FILTER_POINT);
     }
-    std::vector<int> codepoints;
-    for (int c = 32; c < 127; ++c) codepoints.push_back(c);
-    for (int c = 160; c < 256; ++c) codepoints.push_back(c);
-    for (int c : {0x0152, 0x0153, 0x2013, 0x2014, 0x2019, 0x2026, 0x2190, 0x2191, 0x2192, 0x2193, 0x25B8, 0x25C6, 0x00D7}) {
-        codepoints.push_back(c);
-    }
     // Symboles des dessins d'objets sans image.
-    auto addText = [&](const std::string& s) {
-        int count = 0;
-        int* cps = LoadCodepoints(s.c_str(), &count);
-        for (int i = 0; i < count; ++i) {
-            if (std::find(codepoints.begin(), codepoints.end(), cps[i]) == codepoints.end()) codepoints.push_back(cps[i]);
-        }
-        UnloadCodepoints(cps);
-    };
+    std::string symbols;
     for (int i = 0; i < catalog.size(); ++i) {
-        for (const std::string& line : catalog[i].icon) addText(line);
+        for (const std::string& line : catalog[i].icon) symbols += line;
     }
-    font_ = LoadFontEx(fontPath.c_str(), 48, codepoints.data(), static_cast<int>(codepoints.size()));
-    if (font_.texture.id == 0) return false;
-    GenTextureMipmaps(&font_.texture);
-    SetTextureFilter(font_.texture, TEXTURE_FILTER_TRILINEAR);
-    return true;
+    font_ = loadUiFont(fontPath, symbols);
+    return font_.texture.id != 0;
 }
 
 void InventoryScreen::unload() {
@@ -143,8 +113,8 @@ InventoryScreen::Layout InventoryScreen::layout() const {
     const float gridTop = l.bag.y + 72.0f * k, gridBottom = l.bag.y + l.bag.height - 34.0f * k;
     l.cell = std::floor(std::min((l.bag.width - 24.0f * k) / kColumns, (gridBottom - gridTop) / kRows));
     l.grid = Rectangle{std::round(l.bag.x + 0.5f * (l.bag.width - kColumns * l.cell)), gridTop, kColumns * l.cell, kRows * l.cell};
-    // Équipement : 6 rangs + les raccourcis, chacun avec son nom dessous.
-    l.slot = std::floor(std::min(58.0f * k, (l.center.height - 70.0f * k) / 7.0f - 18.0f * k));
+    // Équipement : 5 rangs + les raccourcis, chacun avec son nom dessous.
+    l.slot = std::floor(std::min(58.0f * k, (l.center.height - 70.0f * k) / 6.0f - 18.0f * k));
     return l;
 }
 
@@ -156,7 +126,7 @@ Rectangle InventoryScreen::slotRect(const Layout& l, Slot slot) const {
         if (p.column == 0) return Rectangle{l.center.x + 14.0f * k, y0 + p.row * step, s, s};
         if (p.column == 1) return Rectangle{l.center.x + l.center.width - 14.0f * k - s, y0 + p.row * step, s, s};
         const float gap = 10.0f * k, width = 4.0f * s + 3.0f * gap;
-        return Rectangle{std::round(l.center.x + 0.5f * (l.center.width - width)) + p.row * (s + gap), y0 + 6.0f * step + 24.0f * k, s, s};
+        return Rectangle{std::round(l.center.x + 0.5f * (l.center.width - width)) + p.row * (s + gap), y0 + 5.0f * step + 24.0f * k, s, s};
     }
     return Rectangle{};
 }
@@ -222,6 +192,10 @@ bool InventoryScreen::activate(Inventory& inventory, const ItemCatalog& catalog,
         if (i < 0 || inventory.bag[static_cast<size_t>(i)].empty()) return false;
         const int item = inventory.bag[static_cast<size_t>(i)].item;
         const ItemDef& d = catalog[item];
+        if (!d.book.empty()) {
+            read_ = item;
+            return false;
+        }
         if (d.wear == Wear::None) {
             note_ = d.name + " : ne se porte pas.";
             noteTime_ = 2.5f;
@@ -235,7 +209,7 @@ bool InventoryScreen::activate(Inventory& inventory, const ItemCatalog& catalog,
     if (kind == Kind::Slot) {
         const int item = inventory.slots[static_cast<size_t>(index)].item;
         if (inventory.slots[static_cast<size_t>(index)].empty()) return false;
-        if (inventory.unequip(static_cast<Slot>(index))) {
+        if (inventory.unequip(catalog, static_cast<Slot>(index))) {
             equipSound(catalog, item);
             return true;
         }
@@ -264,14 +238,14 @@ bool InventoryScreen::drop(Inventory& inventory, const ItemCatalog& catalog, con
         }
         const int to = bagIndexAt(inventory, catalog, target->index);
         if (to < 0 || to == from) return false;
-        inventory.swapBag(from, to);
+        inventory.swapBag(catalog, from, to);
         return false;
     }
     if (dragKind_ == Kind::Slot) {
         const Slot from = static_cast<Slot>(dragIndex_);
         const int item = inventory.slots[static_cast<size_t>(from)].item;
         if (target->kind == Kind::Slot) return inventory.moveSlot(catalog, from, static_cast<Slot>(target->index));
-        if (inventory.unequip(from, bagIndexAt(inventory, catalog, target->index))) {
+        if (inventory.unequip(catalog, from, bagIndexAt(inventory, catalog, target->index))) {
             equipSound(catalog, item);
             return true;
         }
@@ -282,8 +256,26 @@ bool InventoryScreen::drop(Inventory& inventory, const ItemCatalog& catalog, con
     return false;
 }
 
+bool InventoryScreen::throwAway(Inventory& inventory, const ItemCatalog& catalog, Kind kind, int index) {
+    if (stackAt(inventory, catalog, kind, index) == nullptr) return false;
+    ItemStack& stack = kind == Kind::Bag ? inventory.bag[static_cast<size_t>(bagIndexAt(inventory, catalog, index))]
+                                         : inventory.slots[static_cast<size_t>(index)];
+    const ItemDef& d = catalog[stack.item];
+    noteTime_ = 2.5f;
+    if (d.quest) {
+        note_ = d.name + " : une quête en a besoin.";
+        errorSound();
+        return false;
+    }
+    note_ = d.name + " : par terre, à vos pieds.";
+    dropped_ = stack;
+    stack = ItemStack{};
+    return true;
+}
+
 InventoryScreen::Command InventoryScreen::update(Inventory& inventory, const ItemCatalog& catalog, const Controls& controls, float dt) {
     if (!open_) return Command::None;
+    read_ = -1;
     noteTime_ = std::max(noteTime_ - dt, 0.0f);
     if (IsKeyPressed(KEY_ESCAPE) || controls.pressed(Action::Inventory)) {
         open_ = false;
@@ -329,9 +321,14 @@ InventoryScreen::Command InventoryScreen::update(Inventory& inventory, const Ite
             }
         }
     }
-    if (IsKeyPressed(KEY_TAB)) tab_ = (tab_ + 1) % kTabCount;
-    if ((IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) {
+    // (rien de tout cela, ni le clic droit, tant que le clic gauche tient un objet : sa case changerait sous lui)
+    if (IsKeyPressed(KEY_TAB) && !pressed_) tab_ = (tab_ + 1) % kTabCount;
+    if ((IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) && !pressed_ && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) {
         if (activate(inventory, catalog, focusKind_, focusIndex_)) result = Command::Changed;
+    }
+    if (IsKeyPressed(KEY_DELETE) && !pressed_) {   // l'objet montré par la fiche
+        const bool over = hoverIndex_ >= 0;
+        if (throwAway(inventory, catalog, over ? hoverKind_ : focusKind_, over ? hoverIndex_ : focusIndex_)) result = Command::Drop;
     }
 
     // Souris.
@@ -368,10 +365,14 @@ InventoryScreen::Command InventoryScreen::update(Inventory& inventory, const Ite
         }
     }
     if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
-        if (dragging_ && drop(inventory, catalog, hover)) result = Command::Changed;
+        if (dragging_ && !CheckCollisionPointRec(mouse, l.frame)) {
+            if (throwAway(inventory, catalog, dragKind_, dragIndex_)) result = Command::Drop;
+        } else if (dragging_ && drop(inventory, catalog, hover)) {
+            result = Command::Changed;
+        }
         pressed_ = dragging_ = rotating_ = false;
     }
-    if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && hover != nullptr && hover->kind != Kind::Tab) {
+    if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && !pressed_ && hover != nullptr && hover->kind != Kind::Tab) {
         focusKind_ = hover->kind;
         focusIndex_ = hover->index;
         if (activate(inventory, catalog, hover->kind, hover->index)) result = Command::Changed;
@@ -379,6 +380,10 @@ InventoryScreen::Command InventoryScreen::update(Inventory& inventory, const Ite
     // Le personnage tourne seul, doucement, quand on ne le tourne pas.
     idleTime_ += dt;
     if (!rotating_ && idleTime_ > 2.0f) yaw_ += 0.35f * dt;
+    if (read_ >= 0) {
+        open_ = false;
+        return Command::Read;
+    }
     return result;
 }
 
@@ -438,7 +443,7 @@ void InventoryScreen::drawDetails(const Inventory& inventory, const ItemCatalog&
     }
     const ItemStack* stack = stackAt(inventory, catalog, kind, index);
     if (stack == nullptr) {
-        text("Survole un objet pour le voir.", Vector2{x, y}, 16.0f * k, kFaint);
+        text("Survolez un objet pour le voir.", Vector2{x, y}, 16.0f * k, kFaint);
         return;
     }
     const ItemDef& d = catalog[stack->item];
@@ -476,46 +481,31 @@ void InventoryScreen::drawDetails(const Inventory& inventory, const ItemCatalog&
     if (d.heal != 0) row("Vie", "+" + std::to_string(d.heal), 0, false);
     if (d.mana != 0) row("Mana", "+" + std::to_string(d.mana), 0, false);
     if (d.stamina != 0) row("Endurance", "+" + std::to_string(d.stamina), 0, false);
-    row("Poids", format("%.1f kg", static_cast<double>(d.weight)) + (stack->count > 1 ? format("  (%.1f)", static_cast<double>(d.weight * static_cast<float>(stack->count))) : std::string()), 0, false);
+    if (d.weight > 0.0f) row("Poids", format("%.1f kg", static_cast<double>(d.weight)) + (stack->count > 1 ? format("  (%.1f)", static_cast<double>(d.weight * static_cast<float>(stack->count))) : std::string()), 0, false);
     row("Valeur", std::to_string(d.value) + " or", 0, false);
     y += 8.0f * k;
 
     // Description, coupée à la largeur du panneau.
     const float ts = 16.0f * k;
-    std::string line, word;
-    auto flush = [&]() {
-        if (line.empty()) return;
+    for (const std::string& line : wrap(font_, d.text, ts, width)) {
         text(line, Vector2{x, y}, ts, kDim);
         y += 21.0f * k;
-        line.clear();
-    };
-    for (size_t i = 0; i <= d.text.size(); ++i) {
-        const char c = i < d.text.size() ? d.text[i] : ' ';
-        if (c != ' ') {
-            word += c;
-            continue;
-        }
-        if (word.empty()) continue;
-        const std::string candidate = line.empty() ? word : line + " " + word;
-        if (measure(candidate, ts) > width && !line.empty()) {
-            flush();
-            line = word;
-        } else {
-            line = candidate;
-        }
-        word.clear();
     }
-    flush();
     y += 10.0f * k;
     // Ce que fait Entrée / le double-clic ici.
     std::string action;
     if (kind == Kind::Slot) action = "Entrée, double-clic : retirer";
     else if (d.wear == Wear::Quick) action = "Entrée, double-clic : mettre en raccourci";
+    else if (!d.book.empty()) action = "Entrée, double-clic : lire";
     else if (d.wear != Wear::None) action = "Entrée, double-clic : porter";
-    if (!action.empty()) text(action, Vector2{x, y}, 15.0f * k, kGold);
+    if (!action.empty()) {
+        text(action, Vector2{x, y}, 15.0f * k, kGold);
+        y += 20.0f * k;
+    }
+    if (!d.quest) text("Suppr : jeter", Vector2{x, y}, 15.0f * k, kGold);
 }
 
-void InventoryScreen::draw(const Inventory& inventory, const ItemCatalog& catalog, const Vitals& vitals) const {
+void InventoryScreen::draw(const Inventory& inventory, const ItemCatalog& catalog, const Vitals& vitals, const std::string& bell) const {
     if (!open_ || font_.texture.id == 0) return;
     const Layout l = layout();
     const float k = l.k;
@@ -523,10 +513,7 @@ void InventoryScreen::draw(const Inventory& inventory, const ItemCatalog& catalo
 
     // Voile, cadre à double trait, titre et or.
     DrawRectangle(0, 0, static_cast<int>(sw), static_cast<int>(sh), Color{3, 5, 8, 200});
-    DrawRectangleRec(l.frame, Color{10, 12, 17, 246});
-    DrawRectangleLinesEx(l.frame, std::max(1.0f, 2.0f * k), kGold);
-    DrawRectangleLinesEx(Rectangle{l.frame.x + 6.0f * k, l.frame.y + 6.0f * k, l.frame.width - 12.0f * k, l.frame.height - 12.0f * k}, 1.0f,
-                         Color{200, 176, 120, 60});
+    frameBox(l.frame, k);
     const std::string title = "Inventaire";
     const float ts = 30.0f * k;
     text(title, Vector2{l.frame.x + 0.5f * (l.frame.width - measure(title, ts)), l.frame.y + 12.0f * k}, ts, kTitle);
@@ -619,6 +606,7 @@ void InventoryScreen::draw(const Inventory& inventory, const ItemCatalog& catalo
     stat("Endurance", pair(vitals.stamina, vitals.staminaMax), kTitle);
     stat("Attaque", std::to_string(st.attack), kTitle);
     stat("Armure", std::to_string(st.armor), kTitle);
+    if (!bell.empty()) stat("Cloche à main", bell, kTitle);
     stat("Poids porté", format("%.1f kg", static_cast<double>(st.weight)), st.weight > st.maxWeight ? kBad : kTitle);
     y += 6.0f * k;
     DrawLineEx(Vector2{l.info.x + 14.0f * k, y}, Vector2{l.info.x + l.info.width - 14.0f * k, y}, 1.0f, Color{200, 176, 120, 90});
@@ -629,11 +617,11 @@ void InventoryScreen::draw(const Inventory& inventory, const ItemCatalog& catalo
     if (noteTime_ > 0.0f && !note_.empty()) {
         const float s = 17.0f * k;
         const unsigned char a = static_cast<unsigned char>(255.0f * std::min(noteTime_ / 0.5f, 1.0f));
-        text(note_, Vector2{l.frame.x + 0.5f * (l.frame.width - measure(note_, s)), l.frame.y + l.frame.height - 60.0f * k}, s,
+        text(note_, Vector2{l.bag.x + 0.5f * (l.bag.width - measure(note_, s)), l.bag.y + l.bag.height - 58.0f * k}, s,
              Color{kNote.r, kNote.g, kNote.b, a});
     }
-    const std::string hint = "Clic : choisir  ·  double-clic, clic droit, Entrée : porter / retirer  ·  glisser : déplacer  ·  Tab : onglet  ·  Échap : fermer";
-    const float hs2 = 14.0f * k;
+    const std::string hint = "Clic : choisir  ·  double-clic, clic droit, Entrée : porter / retirer  ·  glisser : déplacer  ·  Suppr ou glisser dehors : jeter  ·  Tab : onglet  ·  Échap : fermer";
+    const float hs2 = std::min(14.0f * k, 14.0f * (l.frame.width - 30.0f * k) / measure(hint, 14.0f));   // tient dans le cadre
     text(hint, Vector2{l.frame.x + 0.5f * (l.frame.width - measure(hint, hs2)), l.frame.y + l.frame.height - 26.0f * k}, hs2, kFaint);
 
     // Objet qu'on déplace, sous la souris.

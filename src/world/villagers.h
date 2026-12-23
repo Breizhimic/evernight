@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world/places.h"
+#include "world/props.h"
 
 #include <cstdint>
 #include <vector>
@@ -24,9 +25,11 @@ struct Villager {
     float x = 0.0f, z = 0.0f, heading = 0.0f, speed = 0.0f;
     float homeX = 0.0f, homeZ = 0.0f, roam = 10.0f;   // m : il reste dans ce rayon
     float targetX = 0.0f, targetZ = 0.0f;
+    float nearest = 1e9f, vain = 0.0f;     // m : au plus près de ce but ; s de marche depuis, sans mieux
     float timer = 0.0f;                    // s de pause qu'il reste (0 : il marche)
     float idleTime = 0.0f;                 // s dans l'animation de repos
-    float stride = 0.0f;                   // m parcourus (cycle de pas)
+    float stride = 0.0f;                   // m parcourus (pas entendus)
+    float gait = 0.0f;                     // cycles de foulée de l'animation (App::advanceGaits)
     float walkSpeed = 1.1f;                // m/s
     bool patrolOut = true;                 // garde : vers le 2e point de sa ronde
     bool fleeing = false;                  // un ennemi est près : il court vers le centre du lieu
@@ -34,6 +37,10 @@ struct Villager {
     float swing = -1.0f;                   // garde : s depuis le début de son coup (< 0 : pas de coup)
     float cooldown = 0.0f;                 // garde : s avant le prochain coup
     std::uint32_t seed = 0;
+    // Voyageur des routes : sa route (RoadNetwork::routes, -1 : aucune), le
+    // point visé et son sens (+1, -1).
+    int route = -1, routeAt = 0, routeDir = 1;
+    bool pedlar = false;   // colporteur (App::placeMerchants) : un marchand le suit, mains vides
 };
 
 // Ennemi debout près d'un lieu (position, numéro dans la liste des ennemis).
@@ -57,10 +64,14 @@ public:
     static constexpr float kSwingTime = 0.9f;     // s : coup d'un garde (il porte à mi-geste)
     static constexpr int kGuardDamage = 9;
 
-    // Habitants : capitale 12 à 16 (et 2 gardes), ville 6 à 10, maison de
-    // marchands 3, fort 4 gardes, auberge 2 ou 3 voyageurs. `looks` :
-    // apparences des habitants et voyageurs (les gardes ont la leur : 0).
-    void place(const Island& island, const PropGrid* props, const std::vector<Place>& places, int looks);
+    // Habitants : selon la taille de la ville (towns.ini : habitants,
+    // gardes ; une capitale a au moins 2 gardes), maison de marchands 3,
+    // auberge hors des villes 2 ou 3 voyageurs ; sur les routes et chemins,
+    // roadTravelers ([towns] road_travelers) voyageurs par km, qui vont d'un bout à l'autre de
+    // leur route. `looks` : apparences des habitants et voyageurs (les gardes
+    // ont la leur : 0).
+    void place(const Island& island, const PropGrid* props, const std::vector<Place>& places, const PropSettings& settings, int looks,
+               float roadTravelers);
     // Vie de ceux à moins de `radius` m du joueur. `threats` : ennemis
     // debout ; les gardes les combattent (coups dans `strikes`), les autres
     // s'enfuient vers le centre du lieu.

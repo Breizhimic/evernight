@@ -4,19 +4,10 @@
 
 #include <algorithm>
 #include <cstdlib>
-#include <sstream>
 
 namespace core {
 
 namespace {
-
-std::vector<std::string> words(const std::string& s) {
-    std::istringstream in(s);
-    std::vector<std::string> out;
-    std::string w;
-    while (in >> w) out.push_back(w);
-    return out;
-}
 
 bool isCount(const std::string& w) {
     return !w.empty() && std::all_of(w.begin(), w.end(), [](char c) { return c >= '0' && c <= '9'; });
@@ -47,7 +38,11 @@ bool ItemCatalog::load(const std::string& path) {
     IniFile ini;
     if (!ini.load(path)) return false;
     items_.clear();
-    for (const std::string& id : words(ini.text("items", "list", ""))) {
+    std::vector<std::string> ids = splitWords(ini.text("items", "list", ""));
+    for (const std::string& section : ini.sections("item.")) {   // oublié dans la liste : à la suite, jamais perdu
+        if (std::find(ids.begin(), ids.end(), section.substr(5)) == ids.end()) ids.push_back(section.substr(5));
+    }
+    for (const std::string& id : ids) {
         const std::string s = "item." + id;
         ItemDef it;
         it.id = id;
@@ -74,32 +69,54 @@ bool ItemCatalog::load(const std::string& path) {
         it.stack = std::max(static_cast<int>(ini.number(s, "stack", 1.0f)), 1);
         it.cureVenom = ini.text(s, "cure", "") == "venom";
         it.useSound = ini.text(s, "sound", "");
-        it.look = words(ini.text(s, "look", ""));
+        it.look = splitWords(ini.text(s, "look", ""));
         it.model = ini.text(s, "model", "");
+        it.quest = ini.flag(s, "quest", false);
+        it.book = ini.text(s, "book", "");
+        it.base = id;
+        // Forge : gain de chaque niveau (attaque d'une arme, armure du reste), et
+        // forge<n> = « or id nombre id nombre... » pour y passer.
+        float gain[3] = {0.0f, 0.0f, 0.0f};
+        const int levels = ini.numbers(s, "forge", gain, 3);
+        const ItemDef plain = it;
+        for (int n = 1; n <= levels; ++n) {
+            ItemDef next = plain;
+            next.id = id + "_" + std::to_string(n);
+            next.name = plain.name + " +" + std::to_string(n);
+            next.rarity = std::max(plain.rarity, n);
+            (plain.category == ItemCategory::Weapon ? next.attack : next.armor) += static_cast<int>(gain[n - 1]);
+            const std::vector<std::string> price = splitWords(ini.text(s, "forge" + std::to_string(n), ""));
+            it.forged = next.id;
+            it.forgeGold = price.empty() ? 0 : std::max(std::atoi(price[0].c_str()), 0);
+            for (size_t i = 1; i + 1 < price.size(); i += 2) it.forgeNeeds.emplace_back(price[i], std::max(std::atoi(price[i + 1].c_str()), 1));
+            next.value = it.value + it.forgeGold;
+            items_.push_back(std::move(it));
+            it = std::move(next);
+        }
         items_.push_back(std::move(it));
     }
     // Apparence : fichiers prêteurs de pièces, et pièces des cases vides.
-    lookFiles = words(ini.text("look", "files", ""));
+    lookFiles = splitWords(ini.text("look", "files", ""));
     bareLook.clear();
     static const std::pair<const char*, Slot> kBare[] = {
         {"bare_head", Slot::Head}, {"bare_cape", Slot::Cape}, {"bare_chest", Slot::Chest},
         {"bare_hands", Slot::Hands}, {"bare_legs", Slot::Legs}, {"bare_feet", Slot::Feet},
     };
     for (const auto& [key, slot] : kBare) {
-        std::vector<std::string> pieces = words(ini.text("look", key, ""));
+        std::vector<std::string> pieces = splitWords(ini.text("look", key, ""));
         if (!pieces.empty()) bareLook.emplace_back(slot, std::move(pieces));
     }
     // Butin : [loot] tables = noms ; <nom>_gold = min max ; <nom> = « id
     // chance [nombre] » répétés (nombre : un entier, sinon 1).
     loot_.clear();
-    for (const std::string& name : words(ini.text("loot", "tables", ""))) {
+    for (const std::string& name : splitWords(ini.text("loot", "tables", ""))) {
         LootTable t;
         float gold[2] = {0.0f, 0.0f};
         if (ini.numbers("loot", name + "_gold", gold, 2) == 2) {
             t.goldMin = std::max(static_cast<int>(gold[0]), 0);
             t.goldMax = std::max(static_cast<int>(gold[1]), t.goldMin);
         }
-        const std::vector<std::string> w = words(ini.text("loot", name, ""));
+        const std::vector<std::string> w = splitWords(ini.text("loot", name, ""));
         for (size_t i = 0; i + 1 < w.size();) {
             Drop d;
             d.item = w[i];
@@ -113,20 +130,35 @@ bool ItemCatalog::load(const std::string& path) {
     herbItem = ini.text("loot", "herb", "");
     chestCamps = std::clamp(ini.number("loot", "chest_camps", 0.0f), 0.0f, 1.0f);
     // Marchands : always = « id nombre » (nombre facultatif) ; sometimes = ids.
-    merchant = MerchantStock{};
-    {
-        const std::vector<std::string> w = words(ini.text("merchant", "always", ""));
+    auto readStock = [&](const std::string& section, const MerchantStock& base) {
+        MerchantStock m = base;
+        m.title = ini.text(section, "name", base.title);
+        m.talk = ini.text(section, "talk", base.talk);
+        m.always.clear();
+        m.sometimes.clear();
+        const std::vector<std::string> w = splitWords(ini.text(section, "always", ""));
         for (size_t i = 0; i < w.size();) {
             std::pair<std::string, int> e{w[i++], 1};
             if (i < w.size() && isCount(w[i])) e.second = std::max(std::atoi(w[i++].c_str()), 1);
-            if (find(e.first) >= 0) merchant.always.push_back(e);
+            if (find(e.first) >= 0) m.always.push_back(e);
         }
-        for (const std::string& id : words(ini.text("merchant", "sometimes", ""))) {
-            if (find(id) >= 0) merchant.sometimes.push_back(id);
+        for (const std::string& id : splitWords(ini.text(section, "sometimes", ""))) {
+            if (find(id) >= 0) m.sometimes.push_back(id);
         }
-        merchant.sometimesCount = std::max(static_cast<int>(ini.number("merchant", "sometimes_count", 0.0f)), 0);
-        merchant.gold = std::max(static_cast<int>(ini.number("merchant", "gold", 300.0f)), 0);
-        merchant.sellRate = std::clamp(ini.number("merchant", "sell_rate", 0.5f), 0.0f, 1.0f);
+        m.sometimesCount = std::max(static_cast<int>(ini.number(section, "sometimes_count", 0.0f)), 0);
+        m.gold = std::max(static_cast<int>(ini.number(section, "gold", static_cast<float>(base.gold))), 0);
+        return m;
+    };
+    merchant = readStock("merchant", MerchantStock{});
+    merchant.sellRate = std::clamp(ini.number("merchant", "sell_rate", 0.5f), 0.0f, 1.0f);
+    trades.clear();
+    for (const std::string& kind : splitWords(ini.text("merchant", "kinds", ""))) {
+        trades.push_back(readStock("merchant." + kind, merchant));
+        trades.back().kind = kind;
+    }
+    stallKinds.clear();
+    for (const std::string& kind : splitWords(ini.text("merchant", "stalls", ""))) {
+        if (&stockOf(kind) != &merchant) stallKinds.push_back(kind);
     }
     if (find(herbItem) < 0) herbItem.clear();
     // Départ : sac (« id nombre id nombre... », nombre facultatif), portés.
@@ -134,7 +166,7 @@ bool ItemCatalog::load(const std::string& path) {
     capacity = std::clamp(static_cast<int>(ini.number("start", "capacity", 40.0f)), 8, 200);
     maxWeight = std::max(ini.number("start", "max_weight", 40.0f), 1.0f);
     startBag.clear();
-    for (const std::string& w : words(ini.text("start", "bag", ""))) {
+    for (const std::string& w : splitWords(ini.text("start", "bag", ""))) {
         if (isCount(w)) {
             if (!startBag.empty()) startBag.back().second = std::max(std::atoi(w.c_str()), 1);
             continue;
@@ -143,7 +175,7 @@ bool ItemCatalog::load(const std::string& path) {
         if (item >= 0) startBag.emplace_back(item, 1);
     }
     startEquipped.clear();
-    for (const std::string& w : words(ini.text("start", "equipped", ""))) {
+    for (const std::string& w : splitWords(ini.text("start", "equipped", ""))) {
         const int item = find(w);
         if (item >= 0) startEquipped.push_back(item);
     }
@@ -155,6 +187,13 @@ const ItemCatalog::LootTable* ItemCatalog::loot(const std::string& name) const {
         if (n == name) return &t;
     }
     return nullptr;
+}
+
+const ItemCatalog::MerchantStock& ItemCatalog::stockOf(const std::string& kind) const {
+    for (const MerchantStock& m : trades) {
+        if (m.kind == kind) return m;
+    }
+    return merchant;
 }
 
 int ItemCatalog::find(const std::string& id) const {
@@ -209,6 +248,27 @@ void Inventory::reset(const ItemCatalog& catalog) {
     }
 }
 
+int Inventory::countOf(int item) const {
+    int n = 0;
+    for (const ItemStack& s : bag) n += s.item == item && !s.empty() ? s.count : 0;
+    for (const ItemStack& s : slots) n += s.item == item && !s.empty() ? s.count : 0;
+    return item < 0 ? 0 : n;
+}
+
+int Inventory::take(int item, int count) {
+    int taken = 0;
+    auto from = [&](ItemStack& s) {
+        if (item < 0 || s.item != item || s.empty() || taken >= count) return;
+        const int n = std::min(s.count, count - taken);
+        s.count -= n;
+        taken += n;
+        if (s.count <= 0) s = ItemStack{};
+    };
+    for (ItemStack& s : bag) from(s);
+    for (ItemStack& s : slots) from(s);
+    return taken;
+}
+
 int Inventory::add(const ItemCatalog& catalog, int item, int count) {
     if (item < 0 || item >= catalog.size()) return count;
     const int stack = catalog[item].stack;
@@ -233,7 +293,7 @@ int Inventory::add(const ItemCatalog& catalog, int item, int count) {
 
 Inventory::Carry Inventory::canCarry(const ItemCatalog& catalog, int item) const {
     if (item < 0 || item >= catalog.size()) return Carry::NoRoom;
-    if (stats(catalog).weight + catalog[item].weight > maxWeight + 1e-3f) return Carry::TooHeavy;
+    if (catalog[item].weight > 0.0f && stats(catalog).weight + catalog[item].weight > maxWeight + 1e-3f) return Carry::TooHeavy;
     if (freeBagIndex() >= 0) return Carry::Ok;
     for (const ItemStack& s : bag) {
         if (s.item == item && s.count < std::max(catalog[item].stack, 1)) return Carry::Ok;
@@ -252,18 +312,37 @@ int Inventory::freeBagIndex() const {
     return -1;
 }
 
+namespace {
+
+// Verse `from` dans une pile du même objet, tant qu'il y a de la place ; false : rien n'a bougé.
+bool pour(const ItemCatalog& catalog, ItemStack& from, ItemStack& to) {
+    if (&from == &to || from.empty() || to.empty() || from.item != to.item) return false;
+    const int n = std::min(from.count, catalog[to.item].stack - to.count);
+    if (n <= 0) return false;
+    to.count += n;
+    from.count -= n;
+    if (from.count <= 0) from = ItemStack{};
+    return true;
+}
+
+}  // namespace
+
 bool Inventory::equip(const ItemCatalog& catalog, int bagIndex, Slot slot) {
     if (bagIndex < 0 || static_cast<size_t>(bagIndex) >= bag.size() || slot == Slot::Count) return false;
     ItemStack& from = bag[static_cast<size_t>(bagIndex)];
     if (from.empty() || !fits(catalog[from.item].wear, slot)) return false;
     // Échange : ce qui était porté prend la place dans le sac.
-    std::swap(from, slots[static_cast<size_t>(slot)]);
+    ItemStack& worn = slots[static_cast<size_t>(slot)];
+    if (!pour(catalog, from, worn)) std::swap(from, worn);
     return true;
 }
 
 bool Inventory::equipAuto(const ItemCatalog& catalog, int bagIndex) {
     if (bagIndex < 0 || static_cast<size_t>(bagIndex) >= bag.size() || bag[static_cast<size_t>(bagIndex)].empty()) return false;
     const Wear wear = catalog[bag[static_cast<size_t>(bagIndex)].item].wear;
+    for (ItemStack& s : slots) {
+        if (pour(catalog, bag[static_cast<size_t>(bagIndex)], s)) return true;
+    }
     Slot first = Slot::Count;
     for (int s = 0; s < kSlotCount; ++s) {
         const Slot slot = static_cast<Slot>(s);
@@ -274,13 +353,19 @@ bool Inventory::equipAuto(const ItemCatalog& catalog, int bagIndex) {
     return first != Slot::Count && equip(catalog, bagIndex, first);
 }
 
-bool Inventory::unequip(Slot slot, int bagIndex) {
+bool Inventory::unequip(const ItemCatalog& catalog, Slot slot, int bagIndex) {
     if (slot == Slot::Count) return false;
     ItemStack& from = slots[static_cast<size_t>(slot)];
     if (from.empty()) return false;
-    int at = bagIndex;
-    if (at < 0 || static_cast<size_t>(at) >= bag.size() || !bag[static_cast<size_t>(at)].empty()) at = freeBagIndex();
-    if (at < 0) return false;   // sac plein
+    int at = bagIndex >= 0 && static_cast<size_t>(bagIndex) < bag.size() ? bagIndex : -1;
+    if (at >= 0 && pour(catalog, from, bag[static_cast<size_t>(at)])) return true;
+    if (at < 0 || !bag[static_cast<size_t>(at)].empty()) {
+        bool poured = false;
+        for (ItemStack& s : bag) poured = pour(catalog, from, s) || poured;
+        if (from.empty()) return true;
+        at = freeBagIndex();
+        if (at < 0) return poured;   // sac plein : le reste ne bouge pas
+    }
     std::swap(from, bag[static_cast<size_t>(at)]);
     return true;
 }
@@ -291,7 +376,7 @@ bool Inventory::moveSlot(const ItemCatalog& catalog, Slot from, Slot to) {
     ItemStack& b = slots[static_cast<size_t>(to)];
     if (a.empty() || !fits(catalog[a.item].wear, to)) return false;
     if (!b.empty() && !fits(catalog[b.item].wear, from)) return false;
-    std::swap(a, b);
+    if (!pour(catalog, a, b)) std::swap(a, b);
     return true;
 }
 
@@ -306,9 +391,11 @@ int Inventory::use(const ItemCatalog& catalog, Slot slot) {
     return item;
 }
 
-void Inventory::swapBag(int a, int b) {
+void Inventory::swapBag(const ItemCatalog& catalog, int a, int b) {
     if (a < 0 || b < 0 || static_cast<size_t>(a) >= bag.size() || static_cast<size_t>(b) >= bag.size()) return;
-    std::swap(bag[static_cast<size_t>(a)], bag[static_cast<size_t>(b)]);
+    ItemStack& from = bag[static_cast<size_t>(a)];
+    ItemStack& to = bag[static_cast<size_t>(b)];
+    if (!pour(catalog, from, to)) std::swap(from, to);
 }
 
 CharacterStats Inventory::stats(const ItemCatalog& catalog) const {

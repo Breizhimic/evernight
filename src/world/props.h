@@ -1,7 +1,9 @@
 #pragma once
 
 #include "world/island.h"
+#include "world/noise.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <unordered_map>
@@ -57,9 +59,19 @@ struct PropSettings {
     // Souches et troncs couchés, pour 1000 m² : en forêt et hors forêt.
     float woodDensity = 12.0f;
     float loneWoodDensity = 1.0f;
+
+    // Bâtiments de métier par ville (assets/data/towns.ini) : hameau,
+    // bourg, grande ville, fort. Les auberges d'Azgaar d'une ville comptent
+    // parmi ses auberges. Habitants qui flânent (de folkMin à folkMax) et
+    // gardes ; une capitale a au moins 2 gardes.
+    struct TownBuildings {
+        int inns = 0, forges = 0, chapels = 0, stables = 0, stalls = 0;
+        int folkMin = 0, folkMax = 0, guards = 0;
+    };
+    TownBuildings townBuildings[4] = {{0, 0, 1, 0, 0, 3, 5, 0}, {1, 1, 1, 1, 3, 6, 10, 0}, {2, 2, 1, 1, 6, 12, 16, 2}, {0, 1, 0, 1, 0, 0, 0, 4}};
 };
 
-enum class PropKind : std::uint8_t { Rock, Column, Model, Tree, Stump, Log, Building, Lamp };
+enum class PropKind : std::uint8_t { Rock, Column, Model, Tree, Stump, Log, Building, Lamp, Wall, Grave };
 
 // Lumière fixe du monde (fenêtre éclairée, lanterne) : rendue par la carte
 // de lumière (render/light_map), autant qu'on veut.
@@ -93,22 +105,34 @@ struct Prop {
     float y = 0.0f;                // hauteur du terrain sous l'objet (m)
     float radius = 1.0f;           // rayon de l'emprise (m) ; arbre : rayon du feuillage
     float height = 1.0f;           // m
-    float yaw = 0.0f;              // rad
-    bool broken = false;           // colonne cassée
+    float yaw = 0.0f;              // rad ; (Wall) direction vers l'extérieur de la ville
+    bool broken = false;           // colonne, stèle cassée ; (Wall) mur écroulé, crête irrégulière
     std::uint32_t seed = 0;        // hasard propre à l'objet (forme)
     bool brazier = false;          // (Column) socle du brasier au centre de la ruine
-    int model = -1;                // (Model) numéro du modèle .glb
+    int model = -1;                // (Model) numéro du modèle .glb ; (Wall) numéro du tronçon dans l'enceinte
     float scale = 1.0f;            // (Model) échelle
     float trunk = 0.0f;            // (Tree) rayon du tronc ; (Log) rayon du tronc couché (m)
-    std::uint8_t species = 0;      // (Tree) numéro de l'espèce
+    std::uint8_t species = 0;      // (Tree) numéro de l'espèce ; (Wall) teinte de la pierre (0-3)
     // (Building) maison alignée sur les axes : demi-largeur (est-ouest),
     // demi-profondeur (nord-sud) ; height = hauteur des murs ; roof = hauteur
     // du toit à deux pans (faîte est-ouest) ; radius = demi-diagonale.
+    // (Wall) tronçon d'enceinte : demi-longueur, demi-épaisseur ; height =
+    // hauteur du chemin de ronde ; radius = emprise ronde (collisions).
     float halfX = 0.0f, halfZ = 0.0f, roof = 0.0f;
     // (Building) sorte : chaumière, maison à pignon sur rue, longère,
     // tour ; porte sur la façade sud (sinon au nord, cachée en vue 2D).
     BuildingType building = BuildingType::Cottage;
     bool doorSouth = true;
+    Trade trade = Trade::None;     // (Building) bâtiment de métier, étal
+    bool battlements = false;      // (Building, tour) tour d'enceinte : pierre de la muraille (species), toit de tuiles
+    bool bell = false;             // (Building, tour) clocher : baie ouverte au sommet, la cloche se voit
+    bool plain = false;            // (Wall) mur de clôture bas : chaperon de pierre, sans créneaux ni chemin de ronde
+    bool palisade = false;         // (Wall) palissade de pieux de bois taillés en pointe (species : teinte du bois)
+    // (Grave) tombe : stèle au nord (radius : emprise, height : hauteur,
+    // halfX : demi-largeur, species : forme 0 arrondie, 1 croix, 2 en ogive,
+    // 3 obélisque, broken : cassée), tertre ou dalle au sud sur halfZ m.
+    // halfZ = 0 : monument, sur un socle à deux marches, gravé d'une
+    // inscription que personne ne sait lire.
 };
 
 // Rayon utilisé pour les collisions : un rocher est plus étroit au ras du sol
@@ -122,6 +146,8 @@ inline float collisionRadius(const Prop& p) {
         case PropKind::Column: return p.radius;
         case PropKind::Building: return 0.0f;   // rectangle : voir insideBuilding
         case PropKind::Lamp: return p.radius;
+        case PropKind::Wall: return p.radius;   // tronçons courts : des cercles qui se chevauchent
+        case PropKind::Grave: return p.radius;  // la stèle ; on marche sur la tombe
         default: return p.radius * 0.85f;
     }
 }
@@ -129,6 +155,19 @@ inline float collisionRadius(const Prop& p) {
 // Bâtiment : le point (x, z) est-il dans son emprise élargie de `margin` ?
 inline bool insideBuilding(const Prop& p, float x, float z, float margin) {
     return std::fabs(x - p.x) < p.halfX + margin && std::fabs(z - p.z) < p.halfZ + margin;
+}
+
+// Façade sud d'un bâtiment : du coin ouest au milieu de la porte (m), tiré
+// de sa graine ; la chapelle et le mausolée l'ont au milieu. Partagé par le rendu
+// (buildGlyphHouse) et les marchands (devant la porte).
+inline float doorOffset(const Prop& p) {
+    if (p.trade == Trade::Chapel || p.trade == Trade::Tomb) return p.halfX;
+    return p.halfX + (unitFloat(hash32(p.seed + 5U)) - 0.5f) * (p.halfX - 0.9f);
+}
+// Forge : du coin ouest au milieu de la grande baie (l'enclume est devant).
+inline float forgeBayOffset(const Prop& p) {
+    const float w = 2.0f * p.halfX;
+    return 0.3f * w + 0.5f * std::min(2.2f, 0.55f * w);
 }
 
 // Placement des objets, case par case, sans liste globale.
@@ -157,6 +196,19 @@ public:
     // Lumières fixes : fenêtres des maisons, lanternes des portes et des
     // chemins (calculées une fois, à la construction).
     const std::vector<LightPoint>& lights() const { return lights_; }
+    // Bâtiments des lieux d'Azgaar d'une ville : numéro du lieu, devant la
+    // porte.
+    struct NamedBuilding {
+        int place = -1;
+        float x = 0.0f, z = 0.0f;
+    };
+    const std::vector<NamedBuilding>& named() const { return named_; }
+    // Bâtiments de métier des villes (forges, auberges, chapelles, écuries,
+    // étals, halles ; pas les clochers) : leurs marchands s'y tiennent.
+    const std::vector<Prop>& workshops() const { return workshops_; }
+    // Maisons, tours et murailles de toute la carte (grande carte) : sans
+    // calculer les cases, qui coûtent cher sur de grandes surfaces.
+    std::vector<Prop> structures() const;
     float maxRadius() const { return maxRadius_; }   // plus grande emprise possible (m)
     // Forêt en (x, z) : 0 = clairière, 1 = cœur d'un massif.
     float forestAt(float x, float z) const;
@@ -180,8 +232,12 @@ private:
     std::vector<Prop> landmarks_;
     std::unordered_map<std::uint64_t, std::vector<Prop>> markers_;   // pierres levées, maisons, lampadaires, par case
     std::vector<LightPoint> lights_;
+    std::vector<NamedBuilding> named_;
+    std::vector<Prop> workshops_;
     void addMarker(const Prop& p);
+    const std::vector<Prop>& markersIn(int cx, int cz) const;   // d'une case (vide : aucune)
     void placeRoadLamps();
+    void placeSite(const PlaceArea& place);   // décor d'un lieu remarquable
     float ruinX_ = 0.0f, ruinZ_ = 0.0f, ruinRadius_ = 0.0f;
     float maxRockRadius_ = 0.0f;
     float maxRadius_ = 0.0f;

@@ -11,20 +11,16 @@ layout(location = 4) in float instGlyph;     // numéro de case dans l'atlas
 uniform mat4 mvp;              // vue x projection de la caméra
 uniform float atlasColumns;    // cases par ligne de l'atlas
 uniform float time;            // secondes
-uniform vec2 windDir;          // direction du vent (x, z), unitaire
-uniform float windStrength;    // déplacement du haut d'un brin, en fraction de sa taille
-uniform vec2 windOffset;       // défilement des rafales (m), cumulé image par image
 
-// « Pousseurs » : ce qui écarte l'herbe (le joueur et sa traînée récente).
+// « Pousseurs » : ce qui écarte l'herbe, un chemin : 0 = le joueur, puis sa
+// traînée de la plus récente à la plus ancienne.
 // xy = position (x, z), z = rayon (m), w = force (0 = inactif).
-uniform vec4 pushers[8];
+uniform vec4 pushers[16];
+uniform vec4 pushBox;          // xmin, zmin, xmax, zmax : hors de la boîte, rien à chercher
 
 // Brins debout : rétrécissent puis disparaissent entre x et y mètres de la
 // caméra (fondu continu : pas de frontière visible entre zones de détail).
 uniform vec2 bladeFade;
-
-// Arbres : balancement de tout l'arbre (0 = autres glyphes).
-uniform float treeSway;
 
 // Fausses ombres : xy = centre (x, z), z = rayon, w = force ; direction
 // d'étirement (x, z) et longueur relative dans shadowDirs.
@@ -38,8 +34,10 @@ uniform float shadowMapOn;
 uniform int shadowLight;
 uniform float shadowStrength;
 
+#include "noise.glsl"
 #include "lighting.glsl"
 #include "terrain.glsl"
+#include "wind.glsl"
 
 out vec2 fragUV;
 out vec4 fragColor;
@@ -71,24 +69,6 @@ vec3 rotate(vec4 q, vec3 v) {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 
-float hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
-}
-
-// Bruit de valeur 2D lissé, dans [0, 1].
-float valueNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = hash12(i);
-    float b = hash12(i + vec2(1.0, 0.0));
-    float c = hash12(i + vec2(0.0, 1.0));
-    float d = hash12(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-
 void main() {
     // Glyphe debout (normale horizontale) ou couché (normale verticale) ?
     float upright = 1.0 - abs(rotate(instRotation, vec3(0.0, 0.0, 1.0)).y);
@@ -108,12 +88,7 @@ void main() {
     if (flex > 0.0) {
         vec2 base = instPosSize.xz;
 
-        // Rafales : un bruit de grande taille (~5 m) qui défile dans le sens
-        // du vent. Tous les brins d'une même zone plient ensemble. Le
-        // défilement est cumulé sur le processeur : quand la météo change la
-        // vitesse du vent, les rafales accélèrent sans sauter.
-        float gust = valueNoise((base - windOffset) * 0.2);
-        gust = gust * gust * (3.0 - 2.0 * gust);
+        float gust = gustAt(base);
 
         // Petite oscillation propre à chaque brin, en travers du vent.
         float sway = sin(time * 2.7 + hash12(base) * 6.2832);
@@ -125,24 +100,47 @@ void main() {
         if (treeSway > 0.0) {
             // Hauteur au-dessus du sol (pas l'altitude : sur une colline,
             // le feuillage ne doit pas glisser hors de sa silhouette).
-            vec2 windOnly = windDir * (0.3 + 1.2 * gust) * windStrength;
-            float above = max(base3.y - terrainHeight(instPosSize.xz), 0.0);
-            world.xz += windOnly * treeSway * above * above;
+            world.xz += treeSwayAt(gust, max(base3.y - terrainHeight(instPosSize.xz), 0.0));
         }
 
-        // Écartement : chaque pousseur repousse les brins proches loin de
-        // lui, d'autant plus fort qu'ils sont près (courbe en (1 - d/r)²).
+        // Écrasement : le chemin des pousseurs couche les brins dans le sens
+        // de la marche (à peine vers les bords : sinon ils s'écartent en une
+        // tranchée de terre nue), d'autant plus fort qu'ils sont près (courbe
+        // en (1 - d/r)², rayon et force pris le long du segment) : traînée
+        // continue quelle que soit la vitesse. Le plus fort l'emporte (pas
+        // de double poussée aux coudes). Chaque brin a sa part de hasard,
+        // en direction et en distance : pas de bord net.
         float trampled = 0.0;
-        for (int i = 0; i < 8; i++) {
-            vec4 p = pushers[i];
-            if (p.w <= 0.0) continue;
-            vec2 away = base - p.xy;
-            float d = length(away);
-            if (d >= p.z) continue;
-            float k = 1.0 - d / p.z;
-            k *= k * p.w;
-            push += (d > 1e-4 ? away / d : vec2(0.0, 1.0)) * k;
-            trampled = max(trampled, k);
+        float own = hash12(base * 7.3 + 1.7);
+        if (all(greaterThan(base, pushBox.xy)) && all(lessThan(base, pushBox.zw))) {
+            vec2 trample = vec2(0.0);
+            for (int i = 0; i < 16; i++) {
+                vec4 a = pushers[i];
+                vec4 b = a;   // dernier point, ou chemin coupé : un disque
+                if (i < 15) {
+                    vec4 n = pushers[i + 1];
+                    vec2 gap = n.xy - a.xy;
+                    if ((a.w > 0.0 || n.w > 0.0) && dot(gap, gap) < 9.0) b = n;
+                }
+                if (a.w <= 0.0 && b.w <= 0.0) continue;
+                vec2 ab = b.xy - a.xy;
+                float len2 = dot(ab, ab);
+                float t = len2 > 1e-6 ? clamp(dot(base - a.xy, ab) / len2, 0.0, 1.0) : 0.0;
+                vec2 away = base - (a.xy + ab * t);
+                float d = length(away);
+                float r = mix(a.z, b.z, t) * (0.7 + 0.6 * own);
+                if (d >= r) continue;
+                float k = 1.0 - d / r;
+                k *= k * mix(a.w, b.w, t);
+                if (k > trampled) {
+                    trampled = k;
+                    // a est le plus récent : -ab = sens de la marche (nul à l'arrêt : en rond).
+                    vec2 lay = (d > 1e-4 ? away / d : vec2(0.0, 1.0)) * (len2 > 1e-4 ? 0.35 : 1.0) - (len2 > 1e-4 ? ab / sqrt(len2) : vec2(0.0));
+                    float turn = (hash12(base * 3.1) - 0.5) * 1.4;
+                    trample = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * normalize(lay) * k;
+                }
+            }
+            push += trample;
         }
         // Un brin ne peut pas se coucher plus qu'à l'horizontale.
         float pushLength = length(push);
@@ -160,7 +158,7 @@ void main() {
         // Reflet de rafale : les brins couchés renvoient plus de lumière.
         shade *= 1.0 + 0.35 * gust * flex;
         // Herbe écrasée : un peu plus sombre (on voit le dessous des brins).
-        shade *= 1.0 - 0.35 * min(trampled, 1.0);
+        shade *= 1.0 - 0.15 * min(trampled, 1.0);
         // Brin debout : pied dans l'ombre, pointe éclairée.
         shade *= mix(1.0, mix(0.45, 1.1, h), upright);
     }

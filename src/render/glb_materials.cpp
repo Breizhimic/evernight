@@ -51,9 +51,9 @@ size_t topLevelArray(const std::string& json, const char* key) {
     return std::string::npos;
 }
 
-}  // namespace
-
-std::vector<std::string> readGlbMeshNames(const std::string& path) {
+// Le "name" de chaque objet d'un tableau de premier niveau ; needed : une clé
+// qu'il doit avoir aussi (nullptr : aucune).
+std::vector<std::string> namesIn(const std::string& path, const char* array, const char* needed) {
     std::vector<std::string> names;
     int size = 0;
     unsigned char* data = LoadFileData(path.c_str(), &size);
@@ -61,13 +61,11 @@ std::vector<std::string> readGlbMeshNames(const std::string& path) {
     const std::string json = jsonChunk(data, size);
     UnloadFileData(data);
 
-    // Tableau "nodes" : pour chaque nœud (objet de premier niveau du
-    // tableau), son "name" et s'il porte une clé "mesh".
-    size_t i = topLevelArray(json, "nodes");
+    size_t i = topLevelArray(json, array);
     if (i == std::string::npos) return names;
-    int depth = 0;   // 1 = dans un objet nœud
+    int depth = 0;   // 1 = dans un objet du tableau
     std::string current;
-    bool expectName = false, hasMesh = false;
+    bool expectName = false, kept = needed == nullptr;
     for (++i; i < json.size(); ++i) {
         const char c = json[i];
         if (c == '"') {
@@ -77,17 +75,17 @@ std::vector<std::string> readGlbMeshNames(const std::string& path) {
                 expectName = false;
             } else if (depth == 1 && token == "name") {
                 expectName = true;
-            } else if (depth == 1 && token == "mesh") {
-                hasMesh = true;
+            } else if (depth == 1 && needed != nullptr && token == needed) {
+                kept = true;
             }
         } else if (c == '{' || c == '[') {
             ++depth;
         } else if (c == '}' || c == ']') {
-            if (depth == 0) break;   // fin du tableau "nodes"
+            if (depth == 0) break;   // fin du tableau
             if (depth == 1 && c == '}') {
-                if (hasMesh) names.push_back(current);
+                if (kept) names.push_back(current);
                 current.clear();
-                hasMesh = false;
+                kept = needed == nullptr;
             }
             --depth;
         }
@@ -95,47 +93,10 @@ std::vector<std::string> readGlbMeshNames(const std::string& path) {
     return names;
 }
 
-std::vector<std::string> readGlbMaterialNames(const std::string& path) {
-    std::vector<std::string> names;
-    int size = 0;
-    unsigned char* data = LoadFileData(path.c_str(), &size);
-    if (data == nullptr) return names;
-    const std::string json = jsonChunk(data, size);
-    UnloadFileData(data);
+}  // namespace
 
-    // Parcours minimal du tableau "materials" : on compte les accolades pour
-    // savoir dans quel matériau on est, et on garde la clé "name" de premier
-    // niveau de chacun.
-    const size_t start = json.find("\"materials\"");
-    if (start == std::string::npos) return names;
-    size_t i = json.find('[', start);
-    if (i == std::string::npos) return names;
+std::vector<std::string> readGlbMeshNames(const std::string& path) { return namesIn(path, "nodes", "mesh"); }
 
-    int depth = 0;   // 1 = dans un objet matériau
-    std::string current;
-    bool expectName = false;
-    for (++i; i < json.size(); ++i) {
-        const char c = json[i];
-        if (c == '"') {
-            const std::string token = readString(json, i);
-            if (expectName) {
-                current = token;
-                expectName = false;
-            } else if (depth == 1 && token == "name") {
-                expectName = true;   // la prochaine chaîne est le nom
-            }
-        } else if (c == '{' || c == '[') {
-            ++depth;
-        } else if (c == '}' || c == ']') {
-            if (depth == 0) break;   // fin du tableau "materials"
-            if (depth == 1 && c == '}') {
-                names.push_back(current);
-                current.clear();
-            }
-            --depth;
-        }
-    }
-    return names;
-}
+std::vector<std::string> readGlbMaterialNames(const std::string& path) { return namesIn(path, "materials", nullptr); }
 
 }  // namespace render

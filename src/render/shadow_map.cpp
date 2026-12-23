@@ -14,6 +14,8 @@ namespace render {
 namespace {
 constexpr int kGlOne = 1;          // GL_ONE
 constexpr int kGlMax = 0x8008;     // GL_MAX : mélange « maximum »
+constexpr float kLongestShadow = 30.0f;   // m, = LONGEST de shadow2d.vs
+constexpr float kTallest = 17.0f;         // m : arbres et clochers, comme la marge des zones (GroundChunks::update)
 }  // namespace
 
 ShadowMap2D::~ShadowMap2D() { unload(); }
@@ -78,10 +80,14 @@ void ShadowMap2D::render(const View2D& view, const GroundChunks& chunks, const C
         rlActiveTextureSlot(0);
         SetShaderValue(shader_, locHeightMap_, &heightUnit, SHADER_UNIFORM_INT);
     }
+    // Lune : aussi ce qui est hors de l'écran, si son ombre peut y entrer
+    // (sinon elle y apparaîtrait d'un coup, en marchant).
+    const Vector2 away = Vector2Scale(Vector2{-moonDir.x, -moonDir.z}, shadowLength / std::max(moonDir.y, 0.2f) * kTallest);
+    const Vector2 cast = Vector2ClampValue(away, 0.0f, kLongestShadow);
     for (int pass = 0; pass < 2; ++pass) {
         if (pass == 1 && pointLight.w <= 0.0f) break;
         SetShaderValue(shader_, locPass_, &pass, SHADER_UNIFORM_INT);
-        chunks.forEachStone(cull, [&](const Mesh& mesh) { DrawMesh(mesh, material_, MatrixIdentity()); });
+        chunks.forEachStone(cull, pass == 0 ? cast : Vector2{}, [&](const Mesh& mesh) { DrawMesh(mesh, material_, MatrixIdentity()); });
     }
     if (heightMap != 0) {
         rlActiveTextureSlot(heightUnit);

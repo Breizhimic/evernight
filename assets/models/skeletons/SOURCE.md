@@ -30,3 +30,14 @@ La mention de l'auteur n'est pas obligatoire ; elle est faite ici par courtoisie
 - Armes et boucliers tenus en main, comme ceux du chevalier (os `handslot.r`
   / `handslot.l`) : lame (squelette, vagabond), hache et grand bouclier
   (guerrier), petit bouclier (vagabond).
+
+## Fichier dérivé
+
+- `Skeleton_Bare.glb` : pas de téléchargement, fait par `tools/bare_skeleton.py`
+  (Blender) à partir de `Skeleton_Minion.glb` : sans cape, ceinture ni short
+  (seules restent les faces peintes avec la case « os » de la texture), plus
+  deux fémurs (copies des humérus) et un bassin ; yeux grossis (x 1,5) et
+  avancés hors des orbites (le jeu les fait briller). Os du rig identiques à
+  l'original (vérifié : translations, rotations, échelles des 23 os). Seul
+  modèle chargé par le jeu pour les trois sortes de squelettes. Même licence
+  CC0. SHA256 `F4876BF846E6669353662CE472193E11C4E05CFB8FF57319537751D210F2FF24`.

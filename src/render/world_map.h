@@ -55,8 +55,12 @@ public:
         Rectangle cameraView{};    // zone vue à l'écran (m) ; largeur 0 = rien
         std::vector<Vector2> tamed;   // chevaux apprivoisés (x, z) : fer à cheval doré
         std::vector<Vector2> wild;    // chevaux sauvages proches (x, z) : petits points, de près
+        const std::vector<Vector2>* route = nullptr;   // itinéraire (x, z) après le joueur ; nullptr : aucun
+        Vector2 goal{};                                // son arrivée
+        std::vector<Vector2> quests;                   // objectifs des quêtes (x, z) : losange doré ; au bord de la mini-carte s'ils sont loin
+        const Font* font = nullptr;                    // des noms de lieux
     };
-    void draw(const View& view, const Scene& scene, float time);
+    void draw(const View& view, const Scene& scene);
 
 private:
     void drawOverlays(const View& view, const Scene& scene) const;
@@ -74,11 +78,12 @@ private:
     Vector4 mapRect_{}, exploreRect_{};
     float cellSize_ = 8.0f, heightScale_ = 60.0f, darkness_ = 0.0f;
     float lastUpload_ = -100.0f;
+    std::vector<world::Prop> structures_;   // maisons et murailles de toute la carte
     std::vector<Rectangle> roadBoxes_, riverBoxes_;   // boîtes des tracés (m), pour ne dessiner que les visibles
     std::vector<std::pair<size_t, size_t>> riverSpans_;   // points de chaque rivière sur la terre
     int locMode_ = -1, locViewRect_ = -1, locMapRect_ = -1, locExploreRect_ = -1, locMpp_ = -1, locCircle_ = -1;
     int locHeightScale_ = -1, locTexel_ = -1, locCell_ = -1, locColorMap_ = -1, locCoastMap_ = -1, locBorderMap_ = -1;
-    int locExploreMap_ = -1, locTime_ = -1, locDarkness_ = -1, locForestMap_ = -1, locContentUV_ = -1;
+    int locExploreMap_ = -1, locDarkness_ = -1, locForestMap_ = -1, locContentUV_ = -1;
 };
 
 }  // namespace render

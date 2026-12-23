@@ -23,11 +23,13 @@ struct Settings {
     bool showMinimap = true;
     bool showDebug = false;       // infos techniques en haut à gauche
     int villagersShown = 16;      // habitants dessinés (les plus proches) : 8, 16 ou 24
-    // Son (pour cent, par pas de 10) : général, puis musique, effets, ambiance.
+    // Son (pour cent, par pas de 10) : général, puis musique, effets,
+    // ambiance, créatures (squelettes, loups, araignées).
     int masterVolume = 80;
     int musicVolume = 70;
     int effectsVolume = 80;
     int ambienceVolume = 70;
+    int creaturesVolume = 80;
 
     Controls controls;
 
