@@ -60,10 +60,10 @@ villages, 21 royaumes, des remparts, des ports, des ruines et une nécropole.
 - **Lumière** : lune, crépuscule, 12 000 lanternes, fenêtres éclairées, ombres
   portées, pluie et brouillard.
 
-**Vitesse** : 3,4 ms par image en moyenne, mesurée en 1280 × 720 sur une RTX 4080
+**Vitesse** : environ 4,5 ms par image, mesurée en 1280 × 720 sur une RTX 4080
 portable, pendant un trajet automatique de 25 secondes. Le même trajet prenait
-15,3 ms avant optimisation. Principaux gains : modèles déformés sur le GPU, mini-carte gardée en
-mémoire, effets limités à la zone de chaque personnage.
+15,3 ms avant optimisation. Principaux gains : modèles déformés sur le GPU,
+mini-carte gardée en mémoire, effets limités à la zone de chaque personnage.
 
 ## Stack
 
